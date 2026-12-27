@@ -16,12 +16,14 @@ import com.crm.importapi.repository.ImportErrorRepository;
 import com.crm.importapi.repository.ImportJobRepository;
 import com.crm.importapi.repository.ImportRowRepository;
 import com.crm.importapi.repository.TenantRepository;
+import com.crm.importapi.storage.FileStorageService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
@@ -50,6 +52,9 @@ class ImportBatchProcessorIntegrationTest {
                     .withDatabaseName("crm_import_test")
                     .withUsername("test")
                     .withPassword("test");
+
+    @MockitoBean
+    private FileStorageService fileStorageService;
 
     @Autowired
     private ImportBatchProcessor batchProcessor;
