@@ -1,0 +1,4 @@
+"Customer ID","Name","Email","Phone","Country"
+"FAIL-001","Valid Customer","valid.failure@example.com","9876543220","IN"
+"FAIL-002","Invalid Email","not-an-email","9876543221","IN"
+"FAIL-003","Invalid Phone","invalid.phone@example.com","123","XX"

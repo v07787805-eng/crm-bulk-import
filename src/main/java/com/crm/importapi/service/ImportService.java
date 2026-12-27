@@ -1,0 +1,475 @@
+
+package com.crm.importapi.service;
+
+import com.crm.importapi.dto.CreateImportResponse;
+import com.crm.importapi.dto.ImportErrorResponse;
+import com.crm.importapi.dto.ImportHistoryResponse;
+import com.crm.importapi.dto.ImportJobDetailsResponse;
+import com.crm.importapi.entity.ImportJob;
+import com.crm.importapi.entity.ImportIdempotency;
+import com.crm.importapi.enums.ImportStatus;
+import com.crm.importapi.repository.ImportErrorRepository;
+import com.crm.importapi.repository.ImportJobRepository;
+import com.crm.importapi.repository.ImportIdempotencyRepository;
+import com.crm.importapi.storage.FileStorageService;
+import com.crm.importapi.storage.StoredFile;
+import com.crm.importapi.validation.CsvEncodingValidator;
+import com.crm.importapi.validation.CsvFileValidator;
+
+import jakarta.persistence.EntityNotFoundException;
+
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.LocalDateTime;
+import java.util.HexFormat;
+
+@Service
+public class ImportService {
+
+    private final ImportErrorCsvExportService importErrorCsvExportService;
+    private final FileStorageService fileStorageService;
+    private final CsvFileValidator csvFileValidator;
+    private final CsvEncodingValidator csvEncodingValidator;
+    private final ImportJobPersistenceService persistenceService;
+    private final ImportJobRepository importJobRepository;
+    private final ImportErrorRepository importErrorRepository;
+    private final ImportIdempotencyRepository idempotencyRepository;
+
+    public ImportService(
+            FileStorageService fileStorageService,
+            CsvFileValidator csvFileValidator,
+            CsvEncodingValidator csvEncodingValidator,
+            ImportJobPersistenceService persistenceService,
+            ImportJobRepository importJobRepository,
+            ImportErrorRepository importErrorRepository,
+            ImportErrorCsvExportService importErrorCsvExportService,
+            ImportIdempotencyRepository idempotencyRepository
+    ) {
+        this.fileStorageService = fileStorageService;
+        this.csvFileValidator = csvFileValidator;
+        this.csvEncodingValidator = csvEncodingValidator;
+        this.persistenceService = persistenceService;
+        this.importJobRepository = importJobRepository;
+        this.importErrorRepository = importErrorRepository;
+        this.importErrorCsvExportService = importErrorCsvExportService;
+        this.idempotencyRepository = idempotencyRepository;
+    }
+
+    public CreateImportResponse createImport(
+            Long tenantId,
+            Long userId,
+            MultipartFile file,
+            Long mappingId,
+            Boolean dryRun,
+            String idempotencyKey
+    ) {
+
+        csvFileValidator.validate(file);
+        csvEncodingValidator.validateUtf8(file);
+
+        String requestHash = calculateRequestHash(
+                file,
+                mappingId,
+                dryRun
+        );
+
+        String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
+
+        // Check whether this request was already processed.
+        if (normalizedKey != null) {
+
+            var existing = idempotencyRepository
+                    .findByTenantIdAndIdempotencyKey(
+                            tenantId,
+                            normalizedKey
+                    );
+
+            if (existing.isPresent()) {
+                return getExistingResponse(
+                        existing.get(),
+                        requestHash
+                );
+            }
+        }
+
+        StoredFile storedFile;
+
+        try (InputStream inputStream = file.getInputStream()) {
+
+            storedFile = fileStorageService.upload(
+                    inputStream,
+                    file.getOriginalFilename(),
+                    file.getContentType(),
+                    file.getSize()
+            );
+
+        } catch (IOException exception) {
+
+            throw new IllegalStateException(
+                    "Unable to read uploaded CSV file",
+                    exception
+            );
+        }
+
+        try {
+
+            ImportJob job = persistenceService.createImportJob(
+                    tenantId,
+                    userId,
+                    mappingId,
+                    storedFile,
+                    dryRun,
+                    normalizedKey,
+                    requestHash
+            );
+
+            return toCreateImportResponse(job);
+
+        } catch (DataIntegrityViolationException exception) {
+
+            // Another simultaneous request may have claimed this key.
+            if (normalizedKey != null) {
+
+                var existing = idempotencyRepository
+                        .findByTenantIdAndIdempotencyKey(
+                                tenantId,
+                                normalizedKey
+                        );
+
+                if (existing.isPresent()) {
+                    return getExistingResponse(
+                            existing.get(),
+                            requestHash
+                    );
+                }
+            }
+
+            deleteStoredFileAfterFailure(storedFile, exception);
+            throw exception;
+
+        } catch (RuntimeException exception) {
+
+            deleteStoredFileAfterFailure(storedFile, exception);
+            throw exception;
+        }
+    }
+
+    private CreateImportResponse getExistingResponse(
+            ImportIdempotency existing,
+            String requestHash
+    ) {
+
+        if (!existing.getRequestHash().equals(requestHash)) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Idempotency key has already been used with a different request"
+            );
+        }
+
+        ImportJob existingJob = existing.getJob();
+
+        if (existingJob == null) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "An import request with this key is already being processed"
+            );
+        }
+
+        return toCreateImportResponse(existingJob);
+    }
+
+    private CreateImportResponse toCreateImportResponse(
+            ImportJob job
+    ) {
+        return new CreateImportResponse(
+                job.getId(),
+                job.getStatus(),
+                job.getDryRun()
+        );
+    }
+
+    private String normalizeIdempotencyKey(String key) {
+
+        if (key == null || key.isBlank()) {
+            return null;
+        }
+
+        String normalized = key.trim();
+
+        if (normalized.length() > 150) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Idempotency-Key cannot exceed 150 characters"
+            );
+        }
+
+        return normalized;
+    }
+
+    private String calculateRequestHash(
+            MultipartFile file,
+            Long mappingId,
+            Boolean dryRun
+    ) {
+
+        try {
+
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+
+            try (InputStream inputStream = file.getInputStream()) {
+
+                byte[] buffer = new byte[8192];
+                int bytesRead;
+
+                while ((bytesRead = inputStream.read(buffer)) != -1) {
+                    digest.update(buffer, 0, bytesRead);
+                }
+            }
+
+            String fileHash = HexFormat.of().formatHex(digest.digest());
+
+            String requestFingerprint =
+                    fileHash
+                            + "|mappingId=" + mappingId
+                            + "|dryRun=" + Boolean.TRUE.equals(dryRun);
+
+            MessageDigest fingerprintDigest =
+                    MessageDigest.getInstance("SHA-256");
+
+            byte[] fingerprint = fingerprintDigest.digest(
+                    requestFingerprint.getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8
+                    )
+            );
+
+            return HexFormat.of().formatHex(fingerprint);
+
+        } catch (IOException exception) {
+
+            throw new IllegalStateException(
+                    "Unable to calculate uploaded file hash",
+                    exception
+            );
+
+        } catch (NoSuchAlgorithmException exception) {
+
+            throw new IllegalStateException(
+                    "SHA-256 algorithm is unavailable",
+                    exception
+            );
+        }
+    }
+
+    private void deleteStoredFileAfterFailure(
+            StoredFile storedFile,
+            RuntimeException originalException
+    ) {
+
+        try {
+            fileStorageService.delete(storedFile.storageKey());
+
+        } catch (RuntimeException cleanupException) {
+            originalException.addSuppressed(cleanupException);
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public Page<ImportHistoryResponse> getImportHistory(
+            Long tenantId,
+            ImportStatus status,
+            LocalDateTime fromDate,
+            LocalDateTime toDate,
+            int page,
+            int size
+    ) {
+
+        if (page < 0) {
+            throw new IllegalArgumentException(
+                    "Page number cannot be negative"
+            );
+        }
+
+        if (size < 1 || size > 100) {
+            throw new IllegalArgumentException(
+                    "Page size must be between 1 and 100"
+            );
+        }
+
+        if (fromDate != null && toDate != null
+                && fromDate.isAfter(toDate)) {
+            throw new IllegalArgumentException(
+                    "From date cannot be after to date"
+            );
+        }
+
+        Pageable pageable = PageRequest.of(
+                page,
+                size,
+                Sort.by(Sort.Direction.DESC, "createdAt")
+        );
+
+        return importJobRepository.findImportHistory(
+                tenantId,
+                status,
+                fromDate,
+                toDate,
+                pageable
+        ).map(this::toHistoryResponse);
+    }
+
+    @Transactional(readOnly = true)
+    public ImportJobDetailsResponse getImportJobDetails(
+            Long tenantId,
+            Long jobId
+    ) {
+
+        if (tenantId == null || jobId == null) {
+            throw new IllegalArgumentException(
+                    "Tenant ID and job ID are required"
+            );
+        }
+
+        ImportJob job = findTenantJob(tenantId, jobId);
+
+        return toJobDetailsResponse(job);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<ImportErrorResponse> getImportErrors(
+            Long tenantId,
+            Long jobId,
+            int page,
+            int size
+    ) {
+
+        if (tenantId == null || jobId == null) {
+            throw new IllegalArgumentException(
+                    "Tenant ID and job ID are required"
+            );
+        }
+
+        if (page < 0) {
+            throw new IllegalArgumentException(
+                    "Page number cannot be negative"
+            );
+        }
+
+        if (size < 1 || size > 100) {
+            throw new IllegalArgumentException(
+                    "Page size must be between 1 and 100"
+            );
+        }
+
+        findTenantJob(tenantId, jobId);
+
+        Pageable pageable = PageRequest.of(
+                page,
+                size,
+                Sort.by(
+                        Sort.Direction.ASC,
+                        "recordNumber"
+                ).and(
+                        Sort.by(Sort.Direction.ASC, "id")
+                )
+        );
+
+        return importErrorRepository
+                .findAllByJobId(jobId, pageable)
+                .map(error -> new ImportErrorResponse(
+                        error.getId(),
+                        error.getRecordNumber(),
+                        error.getColumnName(),
+                        error.getRejectedValue(),
+                        error.getErrorMessage(),
+                        error.getCreatedAt()
+                ));
+    }
+
+    private ImportJob findTenantJob(
+            Long tenantId,
+            Long jobId
+    ) {
+
+        return importJobRepository.findByIdAndTenantId(jobId, tenantId)
+                .orElseThrow(() -> new EntityNotFoundException(
+                        "Import job not found"
+                ));
+    }
+
+    private ImportHistoryResponse toHistoryResponse(ImportJob job) {
+
+        return new ImportHistoryResponse(
+                job.getId(),
+                job.getOriginalFileName(),
+                job.getStatus(),
+                Boolean.TRUE.equals(job.getDryRun()),
+                job.getTotalRecords(),
+                job.getProcessedRecords(),
+                job.getCreatedRecords(),
+                job.getFailedRecords(),
+                job.getCreatedAt(),
+                job.getCompletedAt()
+        );
+    }
+
+    private ImportJobDetailsResponse toJobDetailsResponse(
+            ImportJob job
+    ) {
+
+        return new ImportJobDetailsResponse(
+                job.getId(),
+                job.getOriginalFileName(),
+                job.getStatus(),
+                Boolean.TRUE.equals(job.getDryRun()),
+                job.getTotalRecords(),
+                job.getProcessedRecords(),
+                job.getCreatedRecords(),
+                job.getFailedRecords(),
+                job.getFailureReason(),
+                job.getAttemptCount(),
+                job.getCreatedAt(),
+                job.getStartedAt(),
+                job.getCompletedAt()
+        );
+    }
+
+    @Transactional(readOnly = true)
+    public void validateImportErrorsExport(
+            Long tenantId,
+            Long jobId
+    ) {
+
+        if (tenantId == null || jobId == null) {
+            throw new IllegalArgumentException(
+                    "Tenant ID and job ID are required"
+            );
+        }
+
+        findTenantJob(tenantId, jobId);
+    }
+
+    public void writeImportErrorsCsv(
+            Long jobId,
+            OutputStream outputStream
+    ) throws IOException {
+
+        importErrorCsvExportService.writeErrors(
+                jobId,
+                outputStream
+        );
+    }
+}

@@ -1,0 +1,14 @@
+
+package com.crm.importapi.repository;
+
+import com.crm.importapi.entity.AppUser;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.util.Optional;
+
+public interface AppUserRepository extends JpaRepository<AppUser, Long> {
+
+    Optional<AppUser> findByTenantIdAndEmail(Long tenantId, String email);
+
+    boolean existsByTenantIdAndEmail(Long tenantId, String email);
+}

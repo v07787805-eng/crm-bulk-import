@@ -1,0 +1,6 @@
+Customer ID,Customer Name,Email Address,Mobile,Country
+TEST401,Dry Run Valid Customer 1,dryrun.valid401@example.com,9876543401,IN
+TEST402,Dry Run Valid Customer 2,dryrun.valid402@example.com,9876543402,IN
+TEST403,Dry Run Valid Customer 3,dryrun.valid403@example.com,9876543403,IN
+TEST404,Dry Run Invalid Email Customer,invalid-email-format,9876543404,IN
+TEST405,Dry Run Invalid Phone Customer,dryrun.invalid405@example.com,12345,IN
