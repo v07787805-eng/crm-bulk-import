@@ -6,7 +6,10 @@ export class MappingsPage {
   async goto() {
     await this.page.goto('/mappings');
     await expect(
-      this.page.getByRole('heading', { name: 'Field Mappings' })
+        this.page.getByRole('heading', {
+          name: 'Field Mappings',
+          exact: true,
+        })
     ).toBeVisible();
   }
 
