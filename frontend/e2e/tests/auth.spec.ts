@@ -1,3 +1,4 @@
+
 import { expect, injectAuthSession, test } from '../fixtures/authFixture';
 import { DashboardPage } from '../pages/DashboardPage';
 import { LoginPage } from '../pages/LoginPage';
@@ -75,15 +76,18 @@ test.describe('Authentication & Tenant Isolation @regression', () => {
   }) => {
     await authenticatedPage.goto('/mappings');
     await expect(
-      authenticatedPage.getByRole('heading', { name: 'Field Mappings' })
+      authenticatedPage.getByRole('heading', {
+        name: 'Field Mappings',
+        exact: true,
+      })
     ).toBeVisible();
 
     await authenticatedPage.reload();
     await expect(
-        authenticatedPage.getByRole('heading', {
-          name: 'Field Mappings',
-          exact: true,
-        })
+      authenticatedPage.getByRole('heading', {
+        name: 'Field Mappings',
+        exact: true,
+      })
     ).toBeVisible();
   });
 
@@ -129,7 +133,10 @@ test.describe('Authentication & Tenant Isolation @regression', () => {
     await injectAuthSession(page, tenantB);
     await page.goto('/mappings');
     await expect(
-      page.getByRole('heading', { name: 'Field Mappings' })
+      page.getByRole('heading', {
+        name: 'Field Mappings',
+        exact: true,
+      })
     ).toBeVisible();
     await expect(page.getByText('Tenant A Secret Mapping')).toHaveCount(0);
   });
