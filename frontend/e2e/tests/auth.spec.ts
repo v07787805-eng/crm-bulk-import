@@ -80,7 +80,10 @@ test.describe('Authentication & Tenant Isolation @regression', () => {
 
     await authenticatedPage.reload();
     await expect(
-      authenticatedPage.getByRole('heading', { name: 'Field Mappings' })
+        authenticatedPage.getByRole('heading', {
+          name: 'Field Mappings',
+          exact: true,
+        })
     ).toBeVisible();
   });
 

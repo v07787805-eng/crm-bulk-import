@@ -48,7 +48,7 @@ export const test = base.extend<AuthFixtures>({
     await provide(errors);
   },
 
-  tenantSession: async (_fixtures, provide) => {
+  tenantSession: async ({}, provide) => {
     const session = await registerAndLoginTenant('e2e');
     await provide(session);
   },
