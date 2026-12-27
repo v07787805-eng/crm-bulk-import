@@ -18,6 +18,9 @@ import com.crm.importapi.validation.CsvFileValidator;
 
 import jakarta.persistence.EntityNotFoundException;
 
+import org.apache.commons.csv.CSVFormat;
+import org.apache.commons.csv.CSVParser;
+import org.apache.commons.csv.CSVRecord;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -29,9 +32,12 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
@@ -106,6 +112,8 @@ public class ImportService {
             }
         }
 
+        long totalRecords = countCsvRecords(file);
+
         StoredFile storedFile;
 
         try (InputStream inputStream = file.getInputStream()) {
@@ -134,7 +142,8 @@ public class ImportService {
                     storedFile,
                     dryRun,
                     normalizedKey,
-                    requestHash
+                    requestHash,
+                    totalRecords
             );
 
             return toCreateImportResponse(job);
@@ -165,6 +174,28 @@ public class ImportService {
 
             deleteStoredFileAfterFailure(storedFile, exception);
             throw exception;
+        }
+    }
+
+    private long countCsvRecords(MultipartFile file) {
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(file.getInputStream(), StandardCharsets.UTF_8));
+             CSVParser parser = CSVFormat.RFC4180.builder()
+                     .setHeader()
+                     .setSkipHeaderRecord(true)
+                     .setIgnoreEmptyLines(true)
+                     .get()
+                     .parse(reader)) {
+            long count = 0;
+            for (CSVRecord ignored : parser) {
+                count++;
+            }
+            return count;
+        } catch (IOException exception) {
+            throw new IllegalStateException(
+                    "Unable to count records in uploaded CSV file",
+                    exception
+            );
         }
     }
 
