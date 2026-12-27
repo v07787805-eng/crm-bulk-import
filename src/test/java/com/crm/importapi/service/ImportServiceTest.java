@@ -111,7 +111,8 @@ class ImportServiceTest {
                 eq(storedFile),
                 eq(false),
                 isNull(),
-                anyString()
+                anyString(),
+                eq(1L)
         )).thenReturn(job);
 
         when(job.getId()).thenReturn(JOB_ID);
@@ -142,7 +143,8 @@ class ImportServiceTest {
                 eq(storedFile),
                 eq(false),
                 isNull(),
-                anyString()
+                anyString(),
+                eq(1L)
         );
 
         verify(fileStorageService, never()).delete(anyString());
@@ -167,7 +169,8 @@ class ImportServiceTest {
                 eq(storedFile),
                 eq(true),
                 isNull(),
-                anyString()
+                anyString(),
+                eq(1L)
         )).thenReturn(job);
 
         when(job.getId()).thenReturn(JOB_ID);
@@ -276,7 +279,8 @@ class ImportServiceTest {
                 eq(storedFile),
                 eq(false),
                 isNull(),
-                anyString()
+                anyString(),
+                eq(1L)
         )).thenThrow(new IllegalStateException("Database failure"));
 
         assertThrows(
@@ -292,6 +296,50 @@ class ImportServiceTest {
         );
 
         verify(fileStorageService).delete("imports/test-file.csv");
+    }
+
+    @Test
+    void shouldCountCsvRecordsWithQuotedNewlinesAndEmptyData() {
+        MockMultipartFile quotedFile = new MockMultipartFile(
+                "file",
+                "quoted.csv",
+                "text/csv",
+                "external_ref,full_name,email\nC001,\"John\nDoe\",john@example.com\nC002,Jane,jane@example.com\n"
+                        .getBytes()
+        );
+        ImportJob job = mock(ImportJob.class);
+        when(job.getId()).thenReturn(JOB_ID);
+        when(job.getStatus()).thenReturn(ImportStatus.QUEUED);
+        when(job.getDryRun()).thenReturn(true);
+        when(fileStorageService.upload(any(), anyString(), anyString(), anyLong()))
+                .thenReturn(storedFile);
+        when(persistenceService.createImportJob(
+                eq(TENANT_ID), eq(USER_ID), eq(MAPPING_ID), eq(storedFile),
+                eq(true), isNull(), anyString(), eq(2L)
+        )).thenReturn(job);
+
+        importService.createImport(TENANT_ID, USER_ID, quotedFile, MAPPING_ID, true, null);
+        verify(persistenceService).createImportJob(
+                eq(TENANT_ID), eq(USER_ID), eq(MAPPING_ID), eq(storedFile),
+                eq(true), isNull(), anyString(), eq(2L)
+        );
+
+        MockMultipartFile headerOnlyFile = new MockMultipartFile(
+                "file",
+                "empty-data.csv",
+                "text/csv",
+                "external_ref,full_name,email\n".getBytes()
+        );
+        when(persistenceService.createImportJob(
+                eq(TENANT_ID), eq(USER_ID), eq(MAPPING_ID), eq(storedFile),
+                eq(true), isNull(), anyString(), eq(0L)
+        )).thenReturn(job);
+
+        importService.createImport(TENANT_ID, USER_ID, headerOnlyFile, MAPPING_ID, true, null);
+        verify(persistenceService).createImportJob(
+                eq(TENANT_ID), eq(USER_ID), eq(MAPPING_ID), eq(storedFile),
+                eq(true), isNull(), anyString(), eq(0L)
+        );
     }
 
     // --------------------------------------------------

@@ -56,6 +56,29 @@ public class ImportJobPersistenceService {
             String idempotencyKey,
             String requestHash
     ) {
+        return createImportJob(
+                tenantId,
+                userId,
+                mappingId,
+                storedFile,
+                dryRun,
+                idempotencyKey,
+                requestHash,
+                0L
+        );
+    }
+
+    @Transactional
+    public ImportJob createImportJob(
+            Long tenantId,
+            Long userId,
+            Long mappingId,
+            StoredFile storedFile,
+            Boolean dryRun,
+            String idempotencyKey,
+            String requestHash,
+            long totalRecords
+    ) {
 
         // 1. Find and validate the tenant.
         Tenant tenant = tenantRepository.findById(tenantId)
@@ -100,7 +123,7 @@ public class ImportJobPersistenceService {
         job.setStatus(ImportStatus.QUEUED);
         job.setDryRun(Boolean.TRUE.equals(dryRun));
 
-        job.setTotalRecords(0L);
+        job.setTotalRecords(Math.max(0L, totalRecords));
         job.setProcessedRecords(0L);
         job.setCreatedRecords(0L);
         job.setFailedRecords(0L);

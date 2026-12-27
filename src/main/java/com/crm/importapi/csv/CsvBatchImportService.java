@@ -16,8 +16,10 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Service
 public class CsvBatchImportService {
@@ -84,13 +86,22 @@ public class CsvBatchImportService {
 
             List<ImportBatchRow> batch =
                     new ArrayList<>(BATCH_SIZE);
+            Set<String> seenDryRunExternalRefs = new HashSet<>();
+            String externalRefColumn = mapping.get("external_ref");
 
             for (CSVRecord record : parser) {
 
                 long recordNumber = record.getRecordNumber();
 
-                // Skip records already committed by a previous worker.
+                // Skip records already committed by a previous worker, while
+                // rebuilding the dry-run external_ref set for cross-batch dedup.
                 if (recordNumber <= lastCommittedRecord) {
+                    if (externalRefColumn != null && record.isMapped(externalRefColumn)) {
+                        String committedRef = record.get(externalRefColumn);
+                        if (committedRef != null && !committedRef.isBlank()) {
+                            seenDryRunExternalRefs.add(committedRef.trim());
+                        }
+                    }
                     continue;
                 }
 
@@ -111,7 +122,8 @@ public class CsvBatchImportService {
                             jobId,
                             workerId,
                             leaseToken,
-                            batch
+                            batch,
+                            seenDryRunExternalRefs
                     );
 
                     batch.clear();
@@ -125,7 +137,8 @@ public class CsvBatchImportService {
                         jobId,
                         workerId,
                         leaseToken,
-                        batch
+                        batch,
+                        seenDryRunExternalRefs
                 );
             }
         }
@@ -135,7 +148,8 @@ public class CsvBatchImportService {
             Long jobId,
             String workerId,
             String leaseToken,
-            List<ImportBatchRow> batch
+            List<ImportBatchRow> batch,
+            Set<String> seenDryRunExternalRefs
     ) {
 
         boolean renewed = importJobLeaseService.renewLease(
@@ -154,7 +168,8 @@ public class CsvBatchImportService {
                 jobId,
                 workerId,
                 leaseToken,
-                batch
+                batch,
+                seenDryRunExternalRefs
         );
     }
 

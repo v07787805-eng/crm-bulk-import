@@ -221,7 +221,8 @@ class CsvBatchImportServiceTest {
                 eq(1L),
                 eq("worker-1"),
                 eq("token-1"),
-                anyList()
+                anyList(),
+                anySet()
         );
 
         service.process(
@@ -266,7 +267,8 @@ class CsvBatchImportServiceTest {
                 eq(1L),
                 eq("worker-1"),
                 eq("token-1"),
-                anyList()
+                anyList(),
+                anySet()
         );
 
         service.process(

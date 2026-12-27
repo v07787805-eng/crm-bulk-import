@@ -1,0 +1,99 @@
+:root {
+  --sidebar-bg: #0f172a;
+  --sidebar-border: #1e293b;
+  --sidebar-text: #cbd5e1;
+  --sidebar-text-active: #ffffff;
+  --sidebar-hover: rgba(148, 163, 184, 0.1);
+  --sidebar-active-bg: rgba(37, 99, 235, 0.18);
+  --app-bg: #f8fafc;
+  --surface-border: #e2e8f0;
+}
+
+body {
+  margin: 0;
+  background-color: var(--app-bg);
+  color: #0f172a;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.mono-text {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@keyframes pulse-dot {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+.processing-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: currentColor;
+  animation: pulse-dot 1.4s ease-in-out infinite;
+}
+
+@keyframes spin-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin-icon {
+  animation: spin-slow 1.6s linear infinite;
+}
+
+.mantine-Select-dropdown,
+.mantine-Combobox-dropdown,
+.mantine-Menu-dropdown {
+  background-color: #ffffff;
+  color: #0f172a;
+  border-color: #e2e8f0;
+}
+
+.mantine-Select-option,
+.mantine-Combobox-option {
+  color: #0f172a;
+}
+
+.mantine-Select-option:hover,
+.mantine-Combobox-option:hover,
+.mantine-Select-option[data-combobox-selected],
+.mantine-Combobox-option[data-combobox-selected] {
+  background-color: #eff6ff;
+  color: #1d4ed8;
+}
+
+.mantine-Select-input,
+.mantine-Select-section,
+.mantine-Select-option,
+.mantine-Combobox-option,
+.mantine-Menu-item,
+.mantine-NavLink-root,
+.mantine-Pagination-control,
+.mantine-Button-root,
+.mantine-Checkbox-input,
+.mantine-Checkbox-label,
+.mantine-Radio-radio,
+.mantine-Radio-label,
+.mantine-Stepper-step,
+input[type='date'],
+input[type='date']::-webkit-calendar-picker-indicator,
+button,
+a,
+[role='button'],
+[role='option'],
+[role='menuitem'] {
+  cursor: pointer;
+}

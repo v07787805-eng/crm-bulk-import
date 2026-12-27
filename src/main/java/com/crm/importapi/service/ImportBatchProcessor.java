@@ -1,15 +1,25 @@
-
 package com.crm.importapi.service;
 
 import com.crm.importapi.dto.ImportBatchRow;
 import com.crm.importapi.dto.RowValidationError;
-import com.crm.importapi.entity.*;
+import com.crm.importapi.entity.Customer;
+import com.crm.importapi.entity.ImportCheckpoint;
+import com.crm.importapi.entity.ImportError;
+import com.crm.importapi.entity.ImportJob;
+import com.crm.importapi.entity.ImportRow;
 import com.crm.importapi.enums.ImportRowStatus;
 import com.crm.importapi.enums.ImportStatus;
-import com.crm.importapi.repository.*;
+import com.crm.importapi.repository.CustomerRepository;
+import com.crm.importapi.repository.ImportCheckpointRepository;
+import com.crm.importapi.repository.ImportErrorRepository;
+import com.crm.importapi.repository.ImportJobRepository;
+import com.crm.importapi.repository.ImportRowRepository;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -19,24 +29,47 @@ import java.util.Set;
 @Service
 public class ImportBatchProcessor {
 
+    private static final int JDBC_BATCH_SIZE = 500;
+
+    private static final String INSERT_CUSTOMER_SQL = """
+            INSERT INTO customer (
+                tenant_id, external_ref, full_name, email, phone, country_code, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """;
+
+    private static final String INSERT_ERROR_SQL = """
+            INSERT INTO import_error (
+                job_id, record_number, column_name, rejected_value, error_message, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """;
+
+    private static final String INSERT_ROW_SQL = """
+            INSERT INTO import_row (
+                job_id, record_number, external_ref, status, processed_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """;
+
     private final ImportJobRepository jobRepository;
     private final CustomerRepository customerRepository;
     private final ImportErrorRepository errorRepository;
     private final ImportRowRepository rowRepository;
     private final ImportCheckpointRepository checkpointRepository;
+    private final JdbcTemplate jdbcTemplate;
 
     public ImportBatchProcessor(
             ImportJobRepository jobRepository,
             CustomerRepository customerRepository,
             ImportErrorRepository errorRepository,
             ImportRowRepository rowRepository,
-            ImportCheckpointRepository checkpointRepository
+            ImportCheckpointRepository checkpointRepository,
+            JdbcTemplate jdbcTemplate
     ) {
         this.jobRepository = jobRepository;
         this.customerRepository = customerRepository;
         this.errorRepository = errorRepository;
         this.rowRepository = rowRepository;
         this.checkpointRepository = checkpointRepository;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     @Transactional
@@ -46,17 +79,24 @@ public class ImportBatchProcessor {
             String leaseToken,
             List<ImportBatchRow> rows
     ) {
+        processBatch(jobId, workerId, leaseToken, rows, new HashSet<>());
+    }
+
+    @Transactional
+    public void processBatch(
+            Long jobId,
+            String workerId,
+            String leaseToken,
+            List<ImportBatchRow> rows,
+            Set<String> seenDryRunExternalRefs
+    ) {
         if (rows == null || rows.isEmpty()) {
-            throw new IllegalArgumentException(
-                    "Batch cannot be empty"
-            );
+            throw new IllegalArgumentException("Batch cannot be empty");
         }
 
         ImportJob job = jobRepository.findByIdForUpdate(jobId)
                 .orElseThrow(() ->
-                        new IllegalArgumentException(
-                                "Import job not found: " + jobId
-                        )
+                        new IllegalArgumentException("Import job not found: " + jobId)
                 );
 
         verifyOwnership(job, workerId, leaseToken);
@@ -64,161 +104,227 @@ public class ImportBatchProcessor {
         ImportCheckpoint checkpoint =
                 checkpointRepository.findByJobIdForUpdate(jobId)
                         .orElseGet(() -> {
-                            ImportCheckpoint newCheckpoint =
-                                    new ImportCheckpoint();
+                            ImportCheckpoint newCheckpoint = new ImportCheckpoint();
                             newCheckpoint.setJob(job);
                             return newCheckpoint;
                         });
 
-        long previousRecord =
-                checkpoint.getLastCommittedRecordNumber();
-
+        long previousRecord = checkpoint.getLastCommittedRecordNumber();
         validateRecordSequence(rows, previousRecord);
 
         Long tenantId = job.getTenant().getId();
+        boolean dryRun = Boolean.TRUE.equals(job.getDryRun());
+
+        Set<String> batchLookupRefs = new HashSet<>();
+        for (ImportBatchRow row : rows) {
+            if (row.externalRef() != null) {
+                batchLookupRefs.add(row.externalRef());
+            }
+        }
+
+        Set<String> existingCustomerRefs = batchLookupRefs.isEmpty()
+                ? Set.of()
+                : customerRepository.findExistingExternalRefsByTenantIdAndExternalRefIn(
+                        tenantId, batchLookupRefs
+                );
+
+        Set<String> existingJobRefs = (!dryRun && !batchLookupRefs.isEmpty())
+                ? rowRepository.findExistingExternalRefsByJobIdAndExternalRefIn(
+                        jobId, batchLookupRefs
+                )
+                : Set.of();
 
         List<Customer> customers = new ArrayList<>();
         List<ImportError> errors = new ArrayList<>();
-        List<ImportRow> importRows = new ArrayList<>();
+        List<ImportRow> importRows = dryRun ? List.of() : new ArrayList<>(rows.size());
 
         Set<String> externalRefsInBatch = new HashSet<>();
-
         long failedCount = 0;
         long createdCount = 0;
 
-        boolean dryRun = Boolean.TRUE.equals(job.getDryRun());
-
         for (ImportBatchRow row : rows) {
-
-            List<RowValidationError> rowErrors =
-                    new ArrayList<>();
-
+            List<RowValidationError> rowErrors = new ArrayList<>();
             if (row.errors() != null) {
                 rowErrors.addAll(row.errors());
             }
 
-            // Detect duplicate external references within this batch.
             if (row.externalRef() != null) {
+                boolean duplicateInImport;
+                if (dryRun) {
+                    duplicateInImport = !seenDryRunExternalRefs.add(row.externalRef());
+                } else {
+                    boolean duplicateInCurrentBatch =
+                            !externalRefsInBatch.add(row.externalRef());
+                    boolean duplicateInPreviousBatch =
+                            !duplicateInCurrentBatch
+                                    && existingJobRefs.contains(row.externalRef());
+                    duplicateInImport =
+                            duplicateInCurrentBatch || duplicateInPreviousBatch;
+                }
 
-                boolean duplicateInCurrentBatch =
-                        !externalRefsInBatch.add(row.externalRef());
-
-                boolean duplicateInPreviousBatch =
-                        !duplicateInCurrentBatch
-                                && rowRepository.existsByJobIdAndExternalRef(
-                                jobId,
-                                row.externalRef()
-                        );
-
-                if (duplicateInCurrentBatch || duplicateInPreviousBatch) {
+                if (duplicateInImport) {
                     rowErrors.add(new RowValidationError(
                             "external_ref",
                             row.externalRef(),
                             "Duplicate external reference in this import"
                     ));
                 }
+
+                if (existingCustomerRefs.contains(row.externalRef())) {
+                    rowErrors.add(new RowValidationError(
+                            "external_ref",
+                            row.externalRef(),
+                            "External reference already exists"
+                    ));
+                }
             }
-
-            // Check whether the external reference already exists
-            // in the CRM for this tenant.
-            if (row.externalRef() != null
-                    && customerRepository
-                    .existsByTenantIdAndExternalRef(
-                            tenantId,
-                            row.externalRef()
-                    )) {
-
-                rowErrors.add(new RowValidationError(
-                        "external_ref",
-                        row.externalRef(),
-                        "External reference already exists"
-                ));
-            }
-
-            ImportRow importRow = new ImportRow();
-            importRow.setJob(job);
-            importRow.setRecordNumber(row.recordNumber());
-            importRow.setExternalRef(row.externalRef());
 
             if (!rowErrors.isEmpty()) {
-
                 failedCount++;
 
-                importRow.setStatus(ImportRowStatus.FAILED);
+                if (!dryRun) {
+                    ImportRow importRow = new ImportRow();
+                    importRow.setJob(job);
+                    importRow.setRecordNumber(row.recordNumber());
+                    importRow.setExternalRef(row.externalRef());
+                    importRow.setStatus(ImportRowStatus.FAILED);
+                    importRows.add(importRow);
+                }
 
                 for (RowValidationError rowError : rowErrors) {
-
                     ImportError error = new ImportError();
-
                     error.setJob(job);
                     error.setRecordNumber(row.recordNumber());
                     error.setColumnName(rowError.columnName());
                     error.setRejectedValue(rowError.rejectedValue());
-                    error.setErrorMessage(
-                            limitMessage(rowError.errorMessage())
-                    );
-
+                    error.setErrorMessage(limitMessage(rowError.errorMessage()));
                     errors.add(error);
                 }
-
             } else {
-
-                importRow.setStatus(ImportRowStatus.SUCCESS);
-
                 if (!dryRun) {
-                    Customer customer = new Customer();
+                    ImportRow importRow = new ImportRow();
+                    importRow.setJob(job);
+                    importRow.setRecordNumber(row.recordNumber());
+                    importRow.setExternalRef(row.externalRef());
+                    importRow.setStatus(ImportRowStatus.SUCCESS);
+                    importRows.add(importRow);
 
+                    Customer customer = new Customer();
                     customer.setTenant(job.getTenant());
                     customer.setExternalRef(row.externalRef());
                     customer.setFullName(row.fullName());
                     customer.setEmail(row.email());
                     customer.setPhone(row.phone());
                     customer.setCountryCode(row.countryCode());
-
                     customers.add(customer);
                     createdCount++;
                 }
             }
-
-            importRows.add(importRow);
         }
 
-        // Persist all database changes within this transaction.
+        Timestamp nowTs = Timestamp.valueOf(LocalDateTime.now());
+
         if (!dryRun && !customers.isEmpty()) {
-            customerRepository.saveAll(customers);
+            batchInsertCustomers(tenantId, customers, nowTs);
         }
 
         if (!errors.isEmpty()) {
-            errorRepository.saveAll(errors);
+            batchInsertErrors(jobId, errors, nowTs);
         }
 
-        rowRepository.saveAll(importRows);
+        if (!dryRun && !importRows.isEmpty()) {
+            batchInsertImportRows(jobId, importRows, nowTs);
+        }
 
-        // Update cumulative counters.
-        job.setTotalRecords(
-                safeCount(job.getTotalRecords()) + rows.size()
-        );
+        job.setProcessedRecords(safeCount(job.getProcessedRecords()) + rows.size());
+        job.setCreatedRecords(safeCount(job.getCreatedRecords()) + createdCount);
+        job.setFailedRecords(safeCount(job.getFailedRecords()) + failedCount);
 
-        job.setProcessedRecords(
-                safeCount(job.getProcessedRecords()) + rows.size()
-        );
-
-        job.setCreatedRecords(
-                safeCount(job.getCreatedRecords()) + createdCount
-        );
-
-        job.setFailedRecords(
-                safeCount(job.getFailedRecords()) + failedCount
-        );
-
-        // Advance checkpoint only after all batch writes are staged.
         checkpoint.setLastCommittedRecordNumber(
                 rows.get(rows.size() - 1).recordNumber()
         );
-
         checkpointRepository.save(checkpoint);
+    }
 
-        // JPA dirty checking persists the job at transaction commit.
+    private void batchInsertCustomers(
+            Long tenantId,
+            List<Customer> customers,
+            Timestamp nowTs
+    ) {
+        jdbcTemplate.batchUpdate(
+                INSERT_CUSTOMER_SQL,
+                customers,
+                JDBC_BATCH_SIZE,
+                (ps, customer) -> {
+                    ps.setLong(1, tenantId);
+                    ps.setString(2, customer.getExternalRef());
+                    ps.setString(3, customer.getFullName());
+                    ps.setString(4, customer.getEmail());
+                    if (customer.getPhone() != null) {
+                        ps.setString(5, customer.getPhone());
+                    } else {
+                        ps.setNull(5, Types.VARCHAR);
+                    }
+                    if (customer.getCountryCode() != null) {
+                        ps.setString(6, customer.getCountryCode());
+                    } else {
+                        ps.setNull(6, Types.CHAR);
+                    }
+                    ps.setTimestamp(7, nowTs);
+                    ps.setTimestamp(8, nowTs);
+                }
+        );
+    }
+
+    private void batchInsertErrors(
+            Long jobId,
+            List<ImportError> errors,
+            Timestamp nowTs
+    ) {
+        jdbcTemplate.batchUpdate(
+                INSERT_ERROR_SQL,
+                errors,
+                JDBC_BATCH_SIZE,
+                (ps, error) -> {
+                    ps.setLong(1, jobId);
+                    ps.setLong(2, error.getRecordNumber());
+                    if (error.getColumnName() != null) {
+                        ps.setString(3, error.getColumnName());
+                    } else {
+                        ps.setNull(3, Types.VARCHAR);
+                    }
+                    if (error.getRejectedValue() != null) {
+                        ps.setString(4, error.getRejectedValue());
+                    } else {
+                        ps.setNull(4, Types.LONGVARCHAR);
+                    }
+                    ps.setString(5, error.getErrorMessage());
+                    ps.setTimestamp(6, nowTs);
+                }
+        );
+    }
+
+    private void batchInsertImportRows(
+            Long jobId,
+            List<ImportRow> importRows,
+            Timestamp nowTs
+    ) {
+        jdbcTemplate.batchUpdate(
+                INSERT_ROW_SQL,
+                importRows,
+                JDBC_BATCH_SIZE,
+                (ps, importRow) -> {
+                    ps.setLong(1, jobId);
+                    ps.setLong(2, importRow.getRecordNumber());
+                    if (importRow.getExternalRef() != null) {
+                        ps.setString(3, importRow.getExternalRef());
+                    } else {
+                        ps.setNull(3, Types.VARCHAR);
+                    }
+                    ps.setString(4, importRow.getStatus().name());
+                    ps.setTimestamp(5, nowTs);
+                }
+        );
     }
 
     private void verifyOwnership(
@@ -236,9 +342,7 @@ public class ImportBatchProcessor {
                 || job.getLeaseUntil() == null
                 || !job.getLeaseUntil().isAfter(now)) {
 
-            throw new IllegalStateException(
-                    "Worker no longer owns this import job"
-            );
+            throw new IllegalStateException("Worker no longer owns this import job");
         }
     }
 
@@ -247,18 +351,14 @@ public class ImportBatchProcessor {
             long previousRecord
     ) {
         long lastRecord = previousRecord;
-
         for (ImportBatchRow row : rows) {
-
             if (row == null
                     || row.recordNumber() == null
                     || row.recordNumber() <= lastRecord) {
-
                 throw new IllegalArgumentException(
                         "Batch records must have valid, increasing record numbers"
                 );
             }
-
             lastRecord = row.recordNumber();
         }
     }
@@ -271,9 +371,6 @@ public class ImportBatchProcessor {
         if (message == null || message.isBlank()) {
             return "Row validation failed";
         }
-
-        return message.length() <= 1000
-                ? message
-                : message.substring(0, 1000);
+        return message.length() <= 1000 ? message : message.substring(0, 1000);
     }
 }
