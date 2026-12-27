@@ -1,4 +1,3 @@
-
 package com.crm.importapi.dto;
 
 import com.crm.importapi.enums.ImportStatus;
@@ -10,14 +9,19 @@ public record ImportJobDetailsResponse(
         String originalFileName,
         ImportStatus status,
         boolean dryRun,
+        boolean cancelRequested,
         Long totalRecords,
         Long processedRecords,
         Long createdRecords,
         Long failedRecords,
+        Long unprocessedRecords,
         String failureReason,
         Integer attemptCount,
         LocalDateTime createdAt,
         LocalDateTime startedAt,
-        LocalDateTime completedAt
+        LocalDateTime completedAt,
+        LocalDateTime cancelledAt,
+        Long cancelledBy,
+        String cancellationReason
 ) {
 }

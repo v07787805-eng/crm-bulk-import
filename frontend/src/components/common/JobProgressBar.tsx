@@ -19,9 +19,11 @@ export function JobProgressBar({
   const color =
     status === 'FAILED'
       ? 'red'
-      : status === 'COMPLETED'
-        ? 'green'
-        : 'blue';
+      : status === 'CANCELLED'
+        ? 'orange'
+        : status === 'COMPLETED'
+          ? 'green'
+          : 'blue';
 
   return (
     <Stack gap={4} w="100%">

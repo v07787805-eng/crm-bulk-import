@@ -47,6 +47,11 @@ public class ImportJobService {
 
         ImportJob job = optionalJob.get();
 
+        if (job.getStatus() == ImportStatus.CANCELLED
+                || Boolean.TRUE.equals(job.getCancelRequested())) {
+            return Optional.empty();
+        }
+
         LocalDateTime now = LocalDateTime.now();
 
         boolean queued =

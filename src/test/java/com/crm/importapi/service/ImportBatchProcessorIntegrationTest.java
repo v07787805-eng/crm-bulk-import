@@ -331,4 +331,41 @@ class ImportBatchProcessorIntegrationTest {
         assertThat(rowRepository.findAllByJobId(job.getId())).isEmpty();
         assertThat(checkpointRepository.findByJobId(job.getId())).isEmpty();
     }
+
+    @Test
+    void shouldRetainCommittedCustomersAndStopProcessingOnCancellation() {
+        String worker = "w-cancel";
+        String token = "t-cancel";
+        ImportJob job = createProcessingJob(tenantA, userA, mappingA, false, 4L, worker, token);
+
+        batchProcessor.processBatch(job.getId(), worker, token, List.of(
+                new ImportBatchRow(1L, "CAN-1", "Alice", "alice@example.com", "9190000001", "US", List.of()),
+                new ImportBatchRow(2L, "CAN-2", "Bob", "bob@example.com", "9190000002", "IN", List.of())
+        ));
+
+        job.setCancelRequested(true);
+        job.setCancelledBy(userA.getId());
+        job.setCancellationReason("Stop after batch 1");
+        jobRepository.save(job);
+
+        assertThat(jobRepository.isCancellationRequested(job.getId())).isTrue();
+
+        int updated = jobRepository.cancelProcessingJob(
+                job.getId(),
+                worker,
+                token,
+                ImportStatus.PROCESSING,
+                ImportStatus.CANCELLED,
+                LocalDateTime.now()
+        );
+        assertThat(updated).isEqualTo(1);
+
+        ImportJob cancelled = jobRepository.findById(job.getId()).orElseThrow();
+        assertThat(cancelled.getStatus()).isEqualTo(ImportStatus.CANCELLED);
+        assertThat(cancelled.getProcessedRecords()).isEqualTo(2L);
+        assertThat(cancelled.getCreatedRecords()).isEqualTo(2L);
+        assertThat(cancelled.getTotalRecords() - cancelled.getProcessedRecords()).isEqualTo(2L);
+        assertThat(customerRepository.existsByTenantIdAndExternalRef(tenantA.getId(), "CAN-1")).isTrue();
+        assertThat(customerRepository.existsByTenantIdAndExternalRef(tenantA.getId(), "CAN-2")).isTrue();
+    }
 }

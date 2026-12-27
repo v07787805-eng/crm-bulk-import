@@ -5,11 +5,13 @@ import {
   Card,
   Code,
   Group,
+  Modal,
   Pagination,
   SimpleGrid,
   Stack,
   Table,
   Text,
+  TextInput,
   Title,
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
@@ -17,6 +19,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowLeft,
+  Ban,
   Download,
   RefreshCw,
 } from 'lucide-react';
@@ -34,6 +37,7 @@ import { RowErrorsEmptyState } from '../components/jobs/RowErrorsEmptyState';
 import {
   importKeys,
   isNonTerminalStatus,
+  useCancelImportMutation,
   useImportErrorsQuery,
   useImportJobDetailsQuery,
 } from '../hooks/useImports';
@@ -52,8 +56,11 @@ export function ImportJobDetailsPage() {
 
   const [errorPage, setErrorPage] = useState(1);
   const [downloading, setDownloading] = useState(false);
+  const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
 
   const jobQuery = useImportJobDetailsQuery(jobId);
+  const cancelMutation = useCancelImportMutation();
   const queryClient = useQueryClient();
   const isJobActive = isNonTerminalStatus(jobQuery.data?.status);
   const errorsQuery = useImportErrorsQuery(jobId, errorPage - 1, 20, isJobActive);
@@ -87,6 +94,34 @@ export function ImportJobDetailsPage() {
       });
     } finally {
       setDownloading(false);
+    }
+  };
+
+  const handleConfirmCancel = async () => {
+    try {
+      const updated = await cancelMutation.mutateAsync({
+        jobId,
+        reason: cancelReason.trim() || undefined,
+      });
+      setCancelModalOpen(false);
+      setCancelReason('');
+      notifications.show({
+        color: 'orange',
+        title:
+          updated.status === 'CANCELLED'
+            ? 'Import cancelled'
+            : 'Cancellation requested',
+        message:
+          updated.status === 'CANCELLED'
+            ? 'The import job was cancelled. Any committed records were retained.'
+            : 'Cancellation requested. The active batch will finish safely and stop before the next batch.',
+      });
+    } catch (err) {
+      notifications.show({
+        color: 'red',
+        title: 'Cancellation failed',
+        message: parseApiError(err).message,
+      });
     }
   };
 
@@ -136,6 +171,9 @@ export function ImportJobDetailsPage() {
   if (!job) return null;
 
   const isPolling = isNonTerminalStatus(job.status);
+  const canCancel = isNonTerminalStatus(job.status);
+  const unprocessedRecords =
+    job.unprocessedRecords ?? Math.max(0, job.totalRecords - job.processedRecords);
   const rowErrors = errorsQuery.data?.content ?? [];
   const totalErrorPages = errorsQuery.data?.totalPages ?? 0;
   const totalErrors = errorsQuery.data?.totalElements ?? 0;
@@ -184,18 +222,66 @@ export function ImportJobDetailsPage() {
           </Text>
         </Stack>
 
-        <Button
-          variant="default"
-          size="xs"
-          leftSection={<RefreshCw size={14} />}
-          onClick={() => {
-            void jobQuery.refetch();
-            void errorsQuery.refetch();
-          }}
-        >
-          Refresh
-        </Button>
+        <Group gap="xs">
+          {canCancel && (
+            <Button
+              variant="light"
+              color="red"
+              size="xs"
+              leftSection={<Ban size={14} />}
+              loading={cancelMutation.isPending}
+              disabled={cancelMutation.isPending || Boolean(job.cancelRequested)}
+              onClick={() => setCancelModalOpen(true)}
+            >
+              {job.cancelRequested ? 'Cancelling...' : 'Cancel Import'}
+            </Button>
+          )}
+          <Button
+            variant="default"
+            size="xs"
+            leftSection={<RefreshCw size={14} />}
+            onClick={() => {
+              void jobQuery.refetch();
+              void errorsQuery.refetch();
+            }}
+          >
+            Refresh
+          </Button>
+        </Group>
       </Group>
+
+      {job.status === 'CANCELLED' && (
+        <Alert
+          color="orange"
+          variant="light"
+          icon={<Ban size={18} />}
+          title="Import Cancelled (Partial Commit Retained)"
+        >
+          <Text size="sm">
+            Previously committed records ({formatNumber(job.createdRecords)} created) were retained in the database. Remaining {formatNumber(unprocessedRecords)} unprocessed record(s) were skipped.
+          </Text>
+          {(job.cancellationReason || job.cancelledAt) && (
+            <Text size="xs" c="dimmed" mt={4}>
+              {job.cancellationReason ? `Reason: ${job.cancellationReason}` : ''}
+              {job.cancellationReason && job.cancelledAt ? ' · ' : ''}
+              {job.cancelledAt ? `Cancelled at ${formatDateTime(job.cancelledAt)}` : ''}
+            </Text>
+          )}
+        </Alert>
+      )}
+
+      {job.cancelRequested && job.status === 'PROCESSING' && (
+        <Alert
+          color="orange"
+          variant="light"
+          icon={<Ban size={18} />}
+          title="Cancellation Requested"
+        >
+          <Text size="sm">
+            Stopping at the next batch boundary. The currently executing batch will commit safely, and previously committed records will be retained.
+          </Text>
+        </Alert>
+      )}
 
       {job.failureReason && (
         <Alert
@@ -229,7 +315,7 @@ export function ImportJobDetailsPage() {
         </Stack>
       </Card>
 
-      <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="md">
+      <SimpleGrid cols={{ base: 2, sm: 5 }} spacing="md">
         <Card p="md">
           <Text size="xs" tt="uppercase" fw={600} c="dimmed">
             Total Records
@@ -271,13 +357,28 @@ export function ImportJobDetailsPage() {
             {formatNumber(job.failedRecords)}
           </Text>
         </Card>
+
+        <Card p="md">
+          <Text size="xs" tt="uppercase" fw={600} c="dimmed">
+            Unprocessed
+          </Text>
+          <Text
+            size="xl"
+            fw={700}
+            c={unprocessedRecords > 0 ? 'orange.7' : 'dimmed'}
+            className="mono-text"
+            mt={4}
+          >
+            {formatNumber(unprocessedRecords)}
+          </Text>
+        </Card>
       </SimpleGrid>
 
       <Card p="lg">
         <Title order={5} fw={600} mb="sm">
           Execution Metadata
         </Title>
-        <SimpleGrid cols={{ base: 1, sm: 2, md: 4 }} spacing="md">
+        <SimpleGrid cols={{ base: 1, sm: 2, md: 5 }} spacing="md">
           <div>
             <Text size="xs" c="dimmed">
               Attempt Count
@@ -308,6 +409,14 @@ export function ImportJobDetailsPage() {
             </Text>
             <Text size="sm" fw={500}>
               {formatDateTime(job.completedAt)}
+            </Text>
+          </div>
+          <div>
+            <Text size="xs" c="dimmed">
+              Cancelled At
+            </Text>
+            <Text size="sm" fw={500}>
+              {formatDateTime(job.cancelledAt)}
             </Text>
           </div>
         </SimpleGrid>
@@ -411,6 +520,45 @@ export function ImportJobDetailsPage() {
           </>
         )}
       </Card>
+
+      <Modal
+        opened={cancelModalOpen}
+        onClose={() => {
+          if (!cancelMutation.isPending) setCancelModalOpen(false);
+        }}
+        title="Cancel Import Job"
+      >
+        <Stack gap="md">
+          <Text size="sm">
+            Are you sure you want to cancel this import? Records already committed to the database will be retained. Remaining records will not be processed.
+          </Text>
+
+          <TextInput
+            label="Cancellation Reason (Optional)"
+            placeholder="e.g. Incorrect mapping selected"
+            value={cancelReason}
+            onChange={(e) => setCancelReason(e.currentTarget.value)}
+            maxLength={500}
+          />
+
+          <Group justify="flex-end">
+            <Button
+              variant="default"
+              disabled={cancelMutation.isPending}
+              onClick={() => setCancelModalOpen(false)}
+            >
+              Keep Running
+            </Button>
+            <Button
+              color="red"
+              loading={cancelMutation.isPending}
+              onClick={handleConfirmCancel}
+            >
+              Confirm Cancel
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
     </Stack>
   );
 }

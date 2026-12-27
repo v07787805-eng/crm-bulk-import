@@ -1,5 +1,6 @@
 import { axiosClient } from './axiosClient';
 import type {
+  CancelImportRequest,
   CreateImportRequest,
   CreateImportResponse,
   ImportErrorResponse,
@@ -70,6 +71,17 @@ export const importApi = {
   async getImportJobDetails(jobId: number): Promise<ImportJobDetailsResponse> {
     const { data } = await axiosClient.get<ImportJobDetailsResponse>(
       `/api/imports/${jobId}`
+    );
+    return data;
+  },
+
+  async cancelImport(
+    jobId: number,
+    payload?: CancelImportRequest
+  ): Promise<ImportJobDetailsResponse> {
+    const { data } = await axiosClient.post<ImportJobDetailsResponse>(
+      `/api/imports/${jobId}/cancel`,
+      payload ?? {}
     );
     return data;
   },

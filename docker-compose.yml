@@ -21,6 +21,7 @@ services:
     build: .
     container_name: crm-import-api
     restart: unless-stopped
+    mem_limit: 512m
     depends_on:
       mysql:
         condition: service_healthy
@@ -31,6 +32,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/crm_import
       SPRING_DATASOURCE_USERNAME: root
       SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-localRootPassword123}
+      JWT_SECRET: ${JWT_SECRET}
 
 volumes:
   mysql_data:

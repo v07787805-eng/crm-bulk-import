@@ -1,4 +1,9 @@
-export type ImportStatus = 'QUEUED' | 'PROCESSING' | 'COMPLETED' | 'FAILED';
+export type ImportStatus =
+  | 'QUEUED'
+  | 'PROCESSING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED';
 
 export interface ApiErrorResponse {
   timestamp: string;
@@ -64,17 +69,24 @@ export interface CreateImportResponse {
   dryRun: boolean;
 }
 
+export interface CancelImportRequest {
+  reason?: string;
+}
+
 export interface ImportHistoryResponse {
   jobId: number;
   originalFileName: string;
   status: ImportStatus;
   dryRun: boolean;
+  cancelRequested?: boolean;
   totalRecords: number;
   processedRecords: number;
   createdRecords: number;
   failedRecords: number;
+  unprocessedRecords?: number;
   createdAt: string;
   completedAt: string | null;
+  cancelledAt?: string | null;
 }
 
 export interface ImportJobDetailsResponse {
@@ -82,15 +94,20 @@ export interface ImportJobDetailsResponse {
   originalFileName: string;
   status: ImportStatus;
   dryRun: boolean;
+  cancelRequested?: boolean;
   totalRecords: number;
   processedRecords: number;
   createdRecords: number;
   failedRecords: number;
+  unprocessedRecords?: number;
   failureReason: string | null;
   attemptCount: number;
   createdAt: string;
   startedAt: string | null;
   completedAt: string | null;
+  cancelledAt?: string | null;
+  cancelledBy?: number | null;
+  cancellationReason?: string | null;
 }
 
 export interface ImportErrorResponse {

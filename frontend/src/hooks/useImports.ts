@@ -65,3 +65,15 @@ export function useCreateImportMutation() {
     },
   });
 }
+
+export function useCancelImportMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ jobId, reason }: { jobId: number; reason?: string }) =>
+      importApi.cancelImport(jobId, reason ? { reason } : undefined),
+    onSuccess: (updatedJob) => {
+      queryClient.setQueryData(importKeys.detail(updatedJob.jobId), updatedJob);
+      void queryClient.invalidateQueries({ queryKey: importKeys.all });
+    },
+  });
+}
