@@ -343,10 +343,14 @@ class ImportBatchProcessorIntegrationTest {
                 new ImportBatchRow(2L, "CAN-2", "Bob", "bob@example.com", "9190000002", "IN", List.of())
         ));
 
-        job.setCancelRequested(true);
-        job.setCancelledBy(userA.getId());
-        job.setCancellationReason("Stop after batch 1");
-        jobRepository.save(job);
+        ImportJob jobToCancel = jobRepository.findById(job.getId())
+                .orElseThrow();
+
+        jobToCancel.setCancelRequested(true);
+        jobToCancel.setCancelledBy(userA.getId());
+        jobToCancel.setCancellationReason("Stop after batch 1");
+
+        jobRepository.save(jobToCancel);
 
         assertThat(jobRepository.isCancellationRequested(job.getId())).isTrue();
 
