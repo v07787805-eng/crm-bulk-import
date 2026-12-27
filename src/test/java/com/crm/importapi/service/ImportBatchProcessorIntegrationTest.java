@@ -1,3 +1,4 @@
+
 package com.crm.importapi.service;
 
 import com.crm.importapi.csv.CsvBatchImportService;
@@ -8,6 +9,7 @@ import com.crm.importapi.entity.ImportCheckpoint;
 import com.crm.importapi.entity.ImportJob;
 import com.crm.importapi.entity.Tenant;
 import com.crm.importapi.enums.ImportStatus;
+import com.crm.importapi.messaging.MessagePublisher;
 import com.crm.importapi.repository.AppUserRepository;
 import com.crm.importapi.repository.ColumnMappingRepository;
 import com.crm.importapi.repository.CustomerRepository;
@@ -17,16 +19,14 @@ import com.crm.importapi.repository.ImportJobRepository;
 import com.crm.importapi.repository.ImportRowRepository;
 import com.crm.importapi.repository.TenantRepository;
 import com.crm.importapi.storage.FileStorageService;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.mysql.MySQLContainer;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -39,22 +39,16 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @SpringBootTest(properties = {
         "spring.jpa.hibernate.ddl-auto=validate",
-        "spring.flyway.enabled=true",
-        "app.jwt.secret=test-jwt-secret-key-at-least-32-bytes-long!"
+        "spring.flyway.enabled=true"
 })
-@Testcontainers
+@ActiveProfiles("test")
 class ImportBatchProcessorIntegrationTest {
-
-    @Container
-    @ServiceConnection
-    static final MySQLContainer MYSQL =
-            new MySQLContainer("mysql:8.0.46")
-                    .withDatabaseName("crm_import_test")
-                    .withUsername("test")
-                    .withPassword("test");
 
     @MockitoBean
     private FileStorageService fileStorageService;
+
+    @MockitoBean
+    private MessagePublisher messagePublisher;
 
     @Autowired
     private ImportBatchProcessor batchProcessor;
@@ -105,6 +99,7 @@ class ImportBatchProcessorIntegrationTest {
     @BeforeEach
     void setUp() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
+
         tenantA = new Tenant();
         tenantA.setName("Perf Tenant A " + suffix);
         tenantA = tenantRepository.save(tenantA);
@@ -165,6 +160,7 @@ class ImportBatchProcessorIntegrationTest {
         job.setLeaseToken(leaseToken);
         job.setLeaseUntil(LocalDateTime.now().plusMinutes(10));
         job.setAttemptCount(1);
+
         return jobRepository.save(job);
     }
 
@@ -172,49 +168,85 @@ class ImportBatchProcessorIntegrationTest {
     void shouldPersistLiveImportAndEnforceCrossBatchAndTenantIsolation() {
         String worker = "w-live";
         String token = "t-live";
-        ImportJob jobA = createProcessingJob(tenantA, userA, mappingA, false, 3L, worker, token);
+
+        ImportJob jobA = createProcessingJob(
+                tenantA, userA, mappingA, false, 3L, worker, token
+        );
 
         batchProcessor.processBatch(jobA.getId(), worker, token, List.of(
-                new ImportBatchRow(1L, "REF-1", "Alice", "alice@example.com", "9190000001", "US", List.of()),
-                new ImportBatchRow(2L, "REF-2", "Bob", "bob@example.com", "9190000002", "IN", List.of())
+                new ImportBatchRow(
+                        1L, "REF-1", "Alice", "alice@example.com",
+                        "9190000001", "US", List.of()
+                ),
+                new ImportBatchRow(
+                        2L, "REF-2", "Bob", "bob@example.com",
+                        "9190000002", "IN", List.of()
+                )
         ));
+
         batchProcessor.processBatch(jobA.getId(), worker, token, List.of(
-                new ImportBatchRow(3L, "REF-1", "Alice Dup", "alice2@example.com", "9190000003", "US", List.of())
+                new ImportBatchRow(
+                        3L, "REF-1", "Alice Dup", "alice2@example.com",
+                        "9190000003", "US", List.of()
+                )
         ));
 
         ImportJob updatedA = jobRepository.findById(jobA.getId()).orElseThrow();
+
         assertThat(updatedA.getTotalRecords()).isEqualTo(3L);
         assertThat(updatedA.getProcessedRecords()).isEqualTo(3L);
         assertThat(updatedA.getCreatedRecords()).isEqualTo(2L);
         assertThat(updatedA.getFailedRecords()).isEqualTo(1L);
-        assertThat(rowRepository.findAllByJobId(jobA.getId())).hasSize(3);
-        assertThat(errorRepository.findAllByJobId(jobA.getId(), PageRequest.of(0, 10)).getTotalElements())
-                .isEqualTo(1L);
 
-        // Tenant isolation: Tenant B can insert the exact same REF-1 without colliding with Tenant A
-        ImportJob jobB = createProcessingJob(tenantB, userB, null, false, 1L, worker, token);
+        assertThat(rowRepository.findAllByJobId(jobA.getId())).hasSize(3);
+
+        assertThat(
+                errorRepository.findAllByJobId(
+                        jobA.getId(), PageRequest.of(0, 10)
+                ).getTotalElements()
+        ).isEqualTo(1L);
+
+        // Tenant B can insert the same external reference independently.
+        ImportJob jobB = createProcessingJob(
+                tenantB, userB, null, false, 1L, worker, token
+        );
+
         batchProcessor.processBatch(jobB.getId(), worker, token, List.of(
-                new ImportBatchRow(1L, "REF-1", "Tenant B Alice", "b@example.com", "9190000009", "AU", List.of())
+                new ImportBatchRow(
+                        1L, "REF-1", "Tenant B Alice", "b@example.com",
+                        "9190000009", "AU", List.of()
+                )
         ));
 
         ImportJob updatedB = jobRepository.findById(jobB.getId()).orElseThrow();
+
         assertThat(updatedB.getCreatedRecords()).isEqualTo(1L);
         assertThat(updatedB.getFailedRecords()).isEqualTo(0L);
-        assertThat(customerRepository.existsByTenantIdAndExternalRef(tenantB.getId(), "REF-1"))
-                .isTrue();
+
+        assertThat(
+                customerRepository.existsByTenantIdAndExternalRef(
+                        tenantB.getId(), "REF-1"
+                )
+        ).isTrue();
     }
 
     @Test
-    void shouldSkipCustomersAndImportRowsOnDryRunAndRecoverDuplicatesFromCheckpoint() throws Exception {
+    void shouldSkipCustomersAndImportRowsOnDryRunAndRecoverDuplicatesFromCheckpoint()
+            throws Exception {
+
         String worker = "w-dry";
         String token = "t-dry";
-        ImportJob job = createProcessingJob(tenantA, userA, mappingA, true, 3L, worker, token);
 
-        // Simulate batch 1 committed before crash (record 1 committed)
+        ImportJob job = createProcessingJob(
+                tenantA, userA, mappingA, true, 3L, worker, token
+        );
+
+        // Simulate the first record being committed before a crash.
         ImportCheckpoint cp = new ImportCheckpoint();
         cp.setJob(job);
         cp.setLastCommittedRecordNumber(1L);
         checkpointRepository.save(cp);
+
         job.setProcessedRecords(1L);
         job = jobRepository.save(job);
 
@@ -226,7 +258,9 @@ class ImportBatchProcessorIntegrationTest {
                 """;
 
         csvBatchImportService.process(
-                new ByteArrayInputStream(csv.getBytes(StandardCharsets.UTF_8)),
+                new ByteArrayInputStream(
+                        csv.getBytes(StandardCharsets.UTF_8)
+                ),
                 MAPPING_JSON,
                 job.getId(),
                 worker,
@@ -234,38 +268,66 @@ class ImportBatchProcessorIntegrationTest {
         );
 
         ImportJob updated = jobRepository.findById(job.getId()).orElseThrow();
+
         assertThat(updated.getTotalRecords()).isEqualTo(3L);
         assertThat(updated.getProcessedRecords()).isEqualTo(3L);
         assertThat(updated.getCreatedRecords()).isEqualTo(0L);
         assertThat(updated.getFailedRecords()).isEqualTo(1L);
 
-        // Dry-run must NOT write customers or import_row records
-        assertThat(customerRepository.existsByTenantIdAndExternalRef(tenantA.getId(), "DRY-2"))
-                .isFalse();
+        // Dry-run must not write customers or import rows.
+        assertThat(
+                customerRepository.existsByTenantIdAndExternalRef(
+                        tenantA.getId(), "DRY-2"
+                )
+        ).isFalse();
+
         assertThat(rowRepository.findAllByJobId(job.getId())).isEmpty();
-        assertThat(errorRepository.findAllByJobId(job.getId(), PageRequest.of(0, 10)).getTotalElements())
-                .isEqualTo(1L);
+
+        assertThat(
+                errorRepository.findAllByJobId(
+                        job.getId(), PageRequest.of(0, 10)
+                ).getTotalElements()
+        ).isEqualTo(1L);
     }
 
     @Test
     void shouldRollbackBatchTransactionWhenDatabaseConstraintFails() {
         String worker = "w-rb";
         String token = "t-rb";
-        ImportJob job = createProcessingJob(tenantA, userA, mappingA, false, 2L, worker, token);
 
-        // Violate NOT NULL email column in batch 1 to force JDBC batch exception and full rollback
+        ImportJob job = createProcessingJob(
+                tenantA, userA, mappingA, false, 2L, worker, token
+        );
+
+        // Null email violates the database NOT NULL constraint.
         assertThrows(
                 RuntimeException.class,
-                () -> batchProcessor.processBatch(job.getId(), worker, token, List.of(
-                        new ImportBatchRow(1L, "RB-1", "Alice", "alice@example.com", "9190000001", "US", List.of()),
-                        new ImportBatchRow(2L, "RB-2", "Bob", null, "9190000002", "IN", List.of())
-                ))
+                () -> batchProcessor.processBatch(
+                        job.getId(), worker, token, List.of(
+                                new ImportBatchRow(
+                                        1L, "RB-1", "Alice",
+                                        "alice@example.com", "9190000001",
+                                        "US", List.of()
+                                ),
+                                new ImportBatchRow(
+                                        2L, "RB-2", "Bob",
+                                        null, "9190000002",
+                                        "IN", List.of()
+                                )
+                        )
+                )
         );
 
         ImportJob unchanged = jobRepository.findById(job.getId()).orElseThrow();
+
         assertThat(unchanged.getProcessedRecords()).isEqualTo(0L);
-        assertThat(customerRepository.existsByTenantIdAndExternalRef(tenantA.getId(), "RB-1"))
-                .isFalse();
+
+        assertThat(
+                customerRepository.existsByTenantIdAndExternalRef(
+                        tenantA.getId(), "RB-1"
+                )
+        ).isFalse();
+
         assertThat(rowRepository.findAllByJobId(job.getId())).isEmpty();
         assertThat(checkpointRepository.findByJobId(job.getId())).isEmpty();
     }

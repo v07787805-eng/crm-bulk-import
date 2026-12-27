@@ -168,9 +168,7 @@ public class ImportBatchProcessor {
                             row.externalRef(),
                             "Duplicate external reference in this import"
                     ));
-                }
-
-                if (existingCustomerRefs.contains(row.externalRef())) {
+                } else if (existingCustomerRefs.contains(row.externalRef())) {
                     rowErrors.add(new RowValidationError(
                             "external_ref",
                             row.externalRef(),

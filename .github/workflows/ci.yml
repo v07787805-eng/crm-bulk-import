@@ -1,8 +1,9 @@
+
 name: Backend & Frontend CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, docs/add-project-readme]
   pull_request:
     branches: [main, master]
 
@@ -10,6 +11,12 @@ jobs:
   build:
     name: Backend Build & Test
     runs-on: ubuntu-latest
+
+    env:
+      JWT_SECRET: ${{ secrets.JWT_SECRET || 'ci-test-jwt-secret-key-minimum-32-bytes-long!' }}
+      TEST_DB_URL: jdbc:mysql://127.0.0.1:3306/crm_import_test
+      TEST_DB_USERNAME: root
+      TEST_DB_PASSWORD: '1234'
 
     services:
       mysql:
@@ -39,11 +46,6 @@ jobs:
       - name: Create test database
         run: |
           mysql -h 127.0.0.1 -uroot -p1234 -e "CREATE DATABASE IF NOT EXISTS crm_import_test;"
-
-      - name: Verify Docker and pre-pull Testcontainers MySQL image
-        run: |
-          docker info
-          docker pull mysql:8.0.46
 
       - name: Run backend tests
         run: |

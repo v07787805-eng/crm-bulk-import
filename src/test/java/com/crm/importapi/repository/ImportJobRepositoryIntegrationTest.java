@@ -8,17 +8,14 @@ import com.crm.importapi.enums.ImportStatus;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.mysql.MySQLContainer;
-
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -26,17 +23,11 @@ import static org.assertj.core.api.Assertions.assertThat;
         "spring.jpa.hibernate.ddl-auto=validate",
         "spring.flyway.enabled=true"
 })
-
-@Testcontainers
+@AutoConfigureTestDatabase(
+        replace = AutoConfigureTestDatabase.Replace.NONE
+)
+@ActiveProfiles("test")
 class ImportJobRepositoryIntegrationTest {
-
-    @Container
-    @ServiceConnection
-    static final MySQLContainer MYSQL =
-            new MySQLContainer("mysql:8.0.46")
-                    .withDatabaseName("crm_import_test")
-                    .withUsername("test")
-                    .withPassword("test");
 
     @Autowired
     private ImportJobRepository importJobRepository;
@@ -46,7 +37,6 @@ class ImportJobRepositoryIntegrationTest {
 
     @Autowired
     private AppUserRepository appUserRepository;
-
 
     @Autowired
     private EntityManager entityManager;
@@ -59,42 +49,41 @@ class ImportJobRepositoryIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        String suffix = UUID.randomUUID().toString();
 
-        // Create two separate tenants.
         tenantA = new Tenant();
-        tenantA.setName("Tenant A");
+        tenantA.setName("Tenant A " + suffix);
         tenantA = tenantRepository.save(tenantA);
 
         tenantB = new Tenant();
-        tenantB.setName("Tenant B");
+        tenantB.setName("Tenant B " + suffix);
         tenantB = tenantRepository.save(tenantB);
 
-        // Create one user for each tenant.
-        AppUser userA = createUser(tenantA, "userA@example.com");
-        AppUser userB = createUser(tenantB, "userB@example.com");
+        AppUser userA = createUser(
+                tenantA, "userA-" + suffix + "@example.com"
+        );
+        AppUser userB = createUser(
+                tenantB, "userB-" + suffix + "@example.com"
+        );
 
         appUserRepository.save(userA);
         appUserRepository.save(userB);
 
-        // Create one import job for each tenant.
-        jobA = createJob(tenantA, userA, "tenant-a.csv");
-        jobB = createJob(tenantB, userB, "tenant-b.csv");
+        jobA = createJob(tenantA, userA, "tenant-a-" + suffix + ".csv");
+        jobB = createJob(tenantB, userB, "tenant-b-" + suffix + ".csv");
 
         jobA = importJobRepository.save(jobA);
         jobB = importJobRepository.save(jobB);
 
-        // Execute SQL and clear the persistence context.
         entityManager.flush();
         entityManager.clear();
     }
 
     @Test
     void shouldAllowTenantToAccessItsOwnJob() {
-
         Optional<ImportJob> result =
                 importJobRepository.findByIdAndTenantId(
-                        jobA.getId(),
-                        tenantA.getId()
+                        jobA.getId(), tenantA.getId()
                 );
 
         assertThat(result).isPresent();
@@ -104,11 +93,9 @@ class ImportJobRepositoryIntegrationTest {
 
     @Test
     void shouldPreventTenantFromAccessingAnotherTenantsJob() {
-
         Optional<ImportJob> result =
                 importJobRepository.findByIdAndTenantId(
-                        jobA.getId(),
-                        tenantB.getId()
+                        jobA.getId(), tenantB.getId()
                 );
 
         assertThat(result).isEmpty();
@@ -116,7 +103,6 @@ class ImportJobRepositoryIntegrationTest {
 
     @Test
     void shouldReturnOnlyOwnTenantJobs() {
-
         var tenantAJobs =
                 importJobRepository.findAllByTenantId(tenantA.getId());
 
@@ -136,7 +122,6 @@ class ImportJobRepositoryIntegrationTest {
 
     @Test
     void shouldFilterImportHistoryByTenant() {
-
         Page<ImportJob> tenantAHistory =
                 importJobRepository.findImportHistory(
                         tenantA.getId(),
@@ -168,25 +153,20 @@ class ImportJobRepositoryIntegrationTest {
 
     @Test
     void shouldReturnEmptyWhenJobDoesNotExist() {
-
         Optional<ImportJob> result =
                 importJobRepository.findByIdAndTenantId(
-                        999999L,
-                        tenantA.getId()
+                        999999L, tenantA.getId()
                 );
 
         assertThat(result).isEmpty();
     }
 
     private AppUser createUser(Tenant tenant, String email) {
-
         AppUser user = new AppUser();
-
         user.setTenant(tenant);
         user.setName("Test User");
         user.setEmail(email);
         user.setPasswordHash("test-password-hash");
-
         return user;
     }
 
@@ -195,9 +175,7 @@ class ImportJobRepositoryIntegrationTest {
             AppUser user,
             String fileName
     ) {
-
         ImportJob job = new ImportJob();
-
         job.setTenant(tenant);
         job.setCreatedBy(user);
         job.setMappingSnapshot("{}");
@@ -206,7 +184,6 @@ class ImportJobRepositoryIntegrationTest {
         job.setFileSizeBytes(1024L);
         job.setStatus(ImportStatus.QUEUED);
         job.setDryRun(false);
-
         return job;
     }
 }
