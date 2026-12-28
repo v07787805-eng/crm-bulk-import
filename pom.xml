@@ -185,6 +185,40 @@
 				</executions>
 			</plugin>
 
+			<plugin>
+				<groupId>org.pitest</groupId>
+				<artifactId>pitest-maven</artifactId>
+				<version>1.19.4</version>
+
+				<dependencies>
+					<dependency>
+						<groupId>org.pitest</groupId>
+						<artifactId>pitest-junit5-plugin</artifactId>
+						<version>1.2.2</version>
+					</dependency>
+				</dependencies>
+
+				<configuration>
+					<targetClasses>
+						<param>com.crm.importapi.*</param>
+					</targetClasses>
+
+					<targetTests>
+						<param>com.crm.importapi.*</param>
+					</targetTests>
+
+					<threads>4</threads>
+					<mutationThreshold>60</mutationThreshold>
+					<coverageThreshold>80</coverageThreshold>
+					<timeoutFactor>1.5</timeoutFactor>
+					<timeoutConstant>10000</timeoutConstant>
+					<outputFormats>
+						<param>HTML</param>
+						<param>XML</param>
+					</outputFormats>
+				</configuration>
+			</plugin>
+
 		</plugins>
 	</build>
 
