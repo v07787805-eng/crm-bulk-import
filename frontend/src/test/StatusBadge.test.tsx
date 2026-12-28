@@ -35,5 +35,12 @@ describe('StatusBadge', () => {
       </MantineProvider>
     );
     expect(screen.getByText('Failed')).toBeInTheDocument();
+
+    rerender(
+      <MantineProvider theme={appTheme}>
+        <StatusBadge status="CANCELLED" />
+      </MantineProvider>
+    );
+    expect(screen.getByText('Cancelled')).toBeInTheDocument();
   });
 });

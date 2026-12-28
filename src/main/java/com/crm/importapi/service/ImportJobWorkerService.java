@@ -58,16 +58,41 @@ public class ImportJobWorkerService {
                     claim.leaseToken()
             );
 
+            LocalDateTime now = LocalDateTime.now();
+
+            if (importJobRepository.isCancellationRequested(claim.jobId())) {
+                importJobRepository.cancelProcessingJob(
+                        claim.jobId(),
+                        claim.workerId(),
+                        claim.leaseToken(),
+                        ImportStatus.PROCESSING,
+                        ImportStatus.CANCELLED,
+                        now
+                );
+                return;
+            }
+
             int updated = importJobRepository.completeJob(
                     claim.jobId(),
                     claim.workerId(),
                     claim.leaseToken(),
                     ImportStatus.PROCESSING,
                     ImportStatus.COMPLETED,
-                    LocalDateTime.now()
+                    now
             );
 
             if (updated != 1) {
+                if (importJobRepository.isCancellationRequested(claim.jobId())) {
+                    importJobRepository.cancelProcessingJob(
+                            claim.jobId(),
+                            claim.workerId(),
+                            claim.leaseToken(),
+                            ImportStatus.PROCESSING,
+                            ImportStatus.CANCELLED,
+                            LocalDateTime.now()
+                    );
+                    return;
+                }
                 throw new IllegalStateException(
                         "Could not complete import job because worker lease was lost."
                 );

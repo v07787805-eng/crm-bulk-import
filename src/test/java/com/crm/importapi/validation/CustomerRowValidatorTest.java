@@ -199,6 +199,19 @@ class CustomerRowValidatorTest {
         assertTrue(hasError(result, "country_code"));
     }
 
+    @Test
+    void shouldHandleNullErrorsListAndBlankOptionalFields() {
+        ImportBatchRow row = new ImportBatchRow(
+                1L, "CUST-001", "John Doe", "   ",
+                "   ", "   ", null
+        );
+
+        ImportBatchRow result = validator.validate(row);
+
+        assertEquals(1, result.errors().size());
+        assertTrue(hasError(result, "email"));
+    }
+
     private boolean hasError(
             ImportBatchRow row,
             String column

@@ -6,7 +6,9 @@ import com.crm.importapi.entity.ImportCheckpoint;
 import com.crm.importapi.repository.ImportCheckpointRepository;
 import com.crm.importapi.service.ImportBatchProcessor;
 import com.crm.importapi.service.ImportJobLeaseService;
+import com.crm.importapi.repository.ImportJobRepository;
 import com.crm.importapi.validation.CustomerRowValidator;
+import org.springframework.beans.factory.annotation.Autowired;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 import org.apache.commons.csv.CSVParser;
@@ -41,6 +43,7 @@ public class CsvBatchImportService {
     private final JsonMapper objectMapper;
     private final ImportJobLeaseService importJobLeaseService;
     private final ImportCheckpointRepository checkpointRepository;
+    private final ImportJobRepository importJobRepository;
 
     public CsvBatchImportService(
             CsvImportReader csvImportReader,
@@ -51,6 +54,29 @@ public class CsvBatchImportService {
             ImportJobLeaseService importJobLeaseService,
             ImportCheckpointRepository checkpointRepository
     ) {
+        this(
+                csvImportReader,
+                csvRowMapper,
+                customerRowValidator,
+                importBatchProcessor,
+                objectMapper,
+                importJobLeaseService,
+                checkpointRepository,
+                null
+        );
+    }
+
+    @Autowired
+    public CsvBatchImportService(
+            CsvImportReader csvImportReader,
+            CsvRowMapper csvRowMapper,
+            CustomerRowValidator customerRowValidator,
+            ImportBatchProcessor importBatchProcessor,
+            JsonMapper objectMapper,
+            ImportJobLeaseService importJobLeaseService,
+            ImportCheckpointRepository checkpointRepository,
+            ImportJobRepository importJobRepository
+    ) {
         this.csvImportReader = csvImportReader;
         this.csvRowMapper = csvRowMapper;
         this.customerRowValidator = customerRowValidator;
@@ -58,6 +84,7 @@ public class CsvBatchImportService {
         this.objectMapper = objectMapper;
         this.importJobLeaseService = importJobLeaseService;
         this.checkpointRepository = checkpointRepository;
+        this.importJobRepository = importJobRepository;
     }
 
     public void process(
@@ -117,6 +144,10 @@ public class CsvBatchImportService {
                 batch.add(validatedRow);
 
                 if (batch.size() == BATCH_SIZE) {
+                    if (isCancellationRequested(jobId)) {
+                        batch.clear();
+                        return;
+                    }
 
                     processBatchWithLeaseRenewal(
                             jobId,
@@ -127,11 +158,18 @@ public class CsvBatchImportService {
                     );
 
                     batch.clear();
+
+                    if (isCancellationRequested(jobId)) {
+                        return;
+                    }
                 }
             }
 
             // Process remaining records.
             if (!batch.isEmpty()) {
+                if (isCancellationRequested(jobId)) {
+                    return;
+                }
 
                 processBatchWithLeaseRenewal(
                         jobId,
@@ -142,6 +180,11 @@ public class CsvBatchImportService {
                 );
             }
         }
+    }
+
+    private boolean isCancellationRequested(Long jobId) {
+        return importJobRepository != null
+                && importJobRepository.isCancellationRequested(jobId);
     }
 
     private void processBatchWithLeaseRenewal(

@@ -14,6 +14,7 @@ const STATUS_CONFIG: Record<
   PROCESSING: { color: 'blue', label: 'Processing' },
   COMPLETED: { color: 'green', label: 'Completed' },
   FAILED: { color: 'red', label: 'Failed' },
+  CANCELLED: { color: 'orange', label: 'Cancelled' },
 };
 
 export function StatusBadge({ status, size = 'sm' }: StatusBadgeProps) {

@@ -53,6 +53,19 @@ public class ImportJobFailureService {
                         )
                 );
 
+        if (job.getStatus() == ImportStatus.CANCELLED
+                || Boolean.TRUE.equals(job.getCancelRequested())) {
+            importJobRepository.cancelProcessingJob(
+                    jobId,
+                    workerId,
+                    leaseToken,
+                    ImportStatus.PROCESSING,
+                    ImportStatus.CANCELLED,
+                    now
+            );
+            return;
+        }
+
         boolean attemptsExhausted =
                 job.getAttemptCount() >= MAX_ATTEMPTS;
 
