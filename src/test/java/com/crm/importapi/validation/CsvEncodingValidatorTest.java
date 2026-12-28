@@ -62,7 +62,7 @@ class CsvEncodingValidatorTest {
 
     @Test
     void shouldAcceptValidMultibyteUtf8() throws Exception {
-        byte[] content = "Name,City\nJosé,München\n??,??"
+        byte[] content = "Name,City\nJos\u00e9,M\u00fcnchen\n??,??"
                 .getBytes(StandardCharsets.UTF_8);
 
         assertDoesNotThrow(() ->

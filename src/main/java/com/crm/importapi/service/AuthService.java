@@ -95,13 +95,7 @@ public class AuthService {
                                 "Invalid email or password"
                         )
                 );
-        System.out.println("User found: " + user.getEmail());
-        System.out.println("Hash exists: " + (user.getPasswordHash() != null));
-        System.out.println("Password matches: " +
-                passwordEncoder.matches(
-                        request.password(),
-                        user.getPasswordHash()
-                ));
+
         if (user.getPasswordHash() == null
                 || !passwordEncoder.matches(
                 request.password(),

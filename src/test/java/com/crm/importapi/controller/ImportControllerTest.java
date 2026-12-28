@@ -404,4 +404,31 @@ class ImportControllerTest {
                 any()
         );
     }
+
+    @Test
+    void shouldCancelImportJobWithAndWithoutRequestBody() {
+        when(currentUserService.getTenantId()).thenReturn(TENANT_ID);
+        when(currentUserService.getUserId()).thenReturn(USER_ID);
+
+        ImportJobDetailsResponse details = new ImportJobDetailsResponse(
+                JOB_ID, "file.csv", ImportStatus.CANCELLED, true, false,
+                10L, 5L, 5L, 0L, 5L, null, 1,
+                LocalDateTime.now(), LocalDateTime.now(), LocalDateTime.now(),
+                LocalDateTime.now(), USER_ID, "Stop"
+        );
+        when(importService.cancelImport(TENANT_ID, USER_ID, JOB_ID, "Stop")).thenReturn(details);
+        when(importService.cancelImport(TENANT_ID, USER_ID, JOB_ID, null)).thenReturn(details);
+
+        ResponseEntity<ImportJobDetailsResponse> withReason = importController.cancelImportJob(
+                JOB_ID, new com.crm.importapi.dto.CancelImportRequest("Stop")
+        );
+        ResponseEntity<ImportJobDetailsResponse> withoutReason = importController.cancelImportJob(
+                JOB_ID, null
+        );
+
+        assertEquals(HttpStatus.OK, withReason.getStatusCode());
+        assertEquals(HttpStatus.OK, withoutReason.getStatusCode());
+        verify(importService).cancelImport(TENANT_ID, USER_ID, JOB_ID, "Stop");
+        verify(importService).cancelImport(TENANT_ID, USER_ID, JOB_ID, null);
+    }
 }
