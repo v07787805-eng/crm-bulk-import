@@ -1,6 +1,7 @@
 
 package com.crm.importapi.controller;
 
+import com.crm.importapi.dto.CancelImportRequest;
 import com.crm.importapi.dto.CreateImportRequest;
 import com.crm.importapi.dto.CreateImportResponse;
 import com.crm.importapi.dto.ImportErrorResponse;
@@ -226,6 +227,30 @@ public class ImportController {
                         page,
                         size
                 );
+
+        return ResponseEntity.ok(response);
+    }
+
+    @Operation(
+            summary = "Cancel an import job",
+            description = "Cancels a queued or processing import job using partial-commit semantics."
+    )
+    @ApiResponse(responseCode = "200", description = "Import job cancelled or cancellation requested")
+    @ApiResponse(responseCode = "404", description = "Import job not found")
+    @ApiResponse(responseCode = "409", description = "Job is already COMPLETED or FAILED")
+    @PostMapping("/{id}/cancel")
+    public ResponseEntity<ImportJobDetailsResponse> cancelImportJob(
+            @PathVariable("id") Long jobId,
+            @jakarta.validation.Valid
+            @org.springframework.web.bind.annotation.RequestBody(required = false)
+            CancelImportRequest request
+    ) {
+        Long tenantId = currentUserService.getTenantId();
+        Long userId = currentUserService.getUserId();
+        String reason = request != null ? request.reason() : null;
+
+        ImportJobDetailsResponse response =
+                importService.cancelImport(tenantId, userId, jobId, reason);
 
         return ResponseEntity.ok(response);
     }

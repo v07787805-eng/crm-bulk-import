@@ -43,17 +43,7 @@ public class CsvEncodingValidator {
 
             int bytesRead;
 
-            while ((bytesRead = inputStream.read(bytes)) != -1) {
-
-                if (byteBuffer.remaining() < bytesRead) {
-                    byteBuffer.flip();
-                    CoderResult result = decoder.decode(
-                            byteBuffer, charBuffer, false
-                    );
-                    checkResult(result, byteBuffer, charBuffer);
-                    byteBuffer.compact();
-                }
-
+            while ((bytesRead = inputStream.read(bytes, 0, byteBuffer.remaining())) != -1) {
                 byteBuffer.put(bytes, 0, bytesRead);
                 byteBuffer.flip();
 

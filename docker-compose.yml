@@ -1,4 +1,3 @@
-
 services:
   mysql:
     image: mysql:8.0
@@ -21,16 +20,24 @@ services:
     build: .
     container_name: crm-import-api
     restart: unless-stopped
+    mem_limit: 512m
     depends_on:
       mysql:
         condition: service_healthy
     ports:
       - "8081:8081"
     environment:
-      SPRING_PROFILES_ACTIVE: local
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/crm_import
-      SPRING_DATASOURCE_USERNAME: root
-      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-localRootPassword123}
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local}
+      DB_URL: ${DB_URL:-jdbc:mysql://mysql:3306/crm_import?rewriteBatchedStatements=true}
+      DB_USERNAME: ${DB_USERNAME:-root}
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-localRootPassword123}
+      JWT_SECRET: ${JWT_SECRET}
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8081/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
 
 volumes:
   mysql_data:

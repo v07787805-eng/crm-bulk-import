@@ -91,6 +91,7 @@ export function ImportJobsPage() {
               { value: 'PROCESSING', label: 'Processing' },
               { value: 'COMPLETED', label: 'Completed' },
               { value: 'FAILED', label: 'Failed' },
+              { value: 'CANCELLED', label: 'Cancelled' },
             ]}
             w={170}
           />

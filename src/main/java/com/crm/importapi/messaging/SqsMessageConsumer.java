@@ -1,9 +1,12 @@
 
 package com.crm.importapi.messaging;
-import org.springframework.beans.factory.annotation.Value;
+
 import com.crm.importapi.service.ImportJobWorkerService;
+import com.crm.importapi.service.WorkerCapacityExhaustedException;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -27,6 +30,8 @@ public class SqsMessageConsumer {
     private final ImportJobWorkerService workerService;
     private final ObjectMapper objectMapper;
     private final String queueUrl;
+    private final int visibilityTimeoutSeconds;
+    private volatile boolean acceptingWork = true;
 
     public SqsMessageConsumer(
             SqsClient sqsClient,
@@ -34,16 +39,33 @@ public class SqsMessageConsumer {
             ObjectMapper objectMapper,
             @Value("${app.messaging.sqs.queue-url}") String queueUrl
     ) {
+        this(sqsClient, workerService, objectMapper, queueUrl, 300);
+    }
+
+    @Autowired
+    public SqsMessageConsumer(
+            SqsClient sqsClient,
+            ImportJobWorkerService workerService,
+            ObjectMapper objectMapper,
+            @Value("${app.messaging.sqs.queue-url}") String queueUrl,
+            @Value("${app.messaging.sqs.visibility-timeout-seconds:300}") int visibilityTimeoutSeconds
+    ) {
         this.sqsClient = sqsClient;
         this.workerService = workerService;
         this.objectMapper = objectMapper;
         this.queueUrl = queueUrl;
+        this.visibilityTimeoutSeconds = visibilityTimeoutSeconds;
+    }
+
+    @PreDestroy
+    public void onShutdown() {
+        this.acceptingWork = false;
     }
 
     @Scheduled(fixedDelay = 1000)
     public void pollMessages() {
 
-        if (!consumerEnabled) {
+        if (!consumerEnabled || !acceptingWork) {
             return;
         }
 
@@ -53,11 +75,14 @@ public class SqsMessageConsumer {
                             .queueUrl(queueUrl)
                             .maxNumberOfMessages(5)
                             .waitTimeSeconds(10)
-                            .visibilityTimeout(300)
+                            .visibilityTimeout(visibilityTimeoutSeconds)
                             .build();
 
             for (Message message :
                     sqsClient.receiveMessage(request).messages()) {
+                if (!acceptingWork) {
+                    break;
+                }
                 processMessage(message);
             }
 
@@ -94,6 +119,8 @@ public class SqsMessageConsumer {
 
             log.info("Successfully acknowledged SQS message for job {}", jobId);
 
+        } catch (WorkerCapacityExhaustedException exception) {
+            log.warn("Worker capacity exhausted; leaving SQS message in queue for redelivery: {}", exception.getMessage());
         } catch (Exception exception) {
             log.error(
                     "Failed to process SQS message. Message will be retried.",

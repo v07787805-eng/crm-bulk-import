@@ -23,6 +23,24 @@ public interface ImportJobRepository extends JpaRepository<ImportJob, Long> {
 
     Optional<ImportJob> findByIdAndTenantId(Long id, Long tenantId);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT j FROM ImportJob j WHERE j.id = :id AND j.tenant.id = :tenantId")
+    Optional<ImportJob> findByIdAndTenantIdForUpdate(
+            @Param("id") Long id,
+            @Param("tenantId") Long tenantId
+    );
+
+    @Query("""
+        SELECT CASE
+            WHEN (j.cancelRequested = TRUE OR j.status = com.crm.importapi.enums.ImportStatus.CANCELLED)
+            THEN TRUE
+            ELSE FALSE
+        END
+        FROM ImportJob j
+        WHERE j.id = :jobId
+    """)
+    boolean isCancellationRequested(@Param("jobId") Long jobId);
+
     List<ImportJob> findAllByTenantId(Long tenantId);
 
     List<ImportJob> findAllByTenantIdAndStatus(
@@ -83,6 +101,7 @@ public interface ImportJobRepository extends JpaRepository<ImportJob, Long> {
             j.leaseUntil = NULL
         WHERE j.id = :jobId
           AND j.status = :processingStatus
+          AND j.cancelRequested = FALSE
           AND j.workerId = :workerId
           AND j.leaseToken = :leaseToken
           AND j.leaseUntil > :now
@@ -93,6 +112,32 @@ public interface ImportJobRepository extends JpaRepository<ImportJob, Long> {
             @Param("leaseToken") String leaseToken,
             @Param("processingStatus") ImportStatus processingStatus,
             @Param("newStatus") ImportStatus newStatus,
+            @Param("now") LocalDateTime now
+    );
+
+    @Modifying
+    @Transactional
+    @Query("""
+        UPDATE ImportJob j
+        SET j.status = :cancelledStatus,
+            j.cancelledAt = COALESCE(j.cancelledAt, :now),
+            j.completedAt = :now,
+            j.nextAttemptAt = NULL,
+            j.workerId = NULL,
+            j.leaseToken = NULL,
+            j.leaseUntil = NULL
+        WHERE j.id = :jobId
+          AND j.status = :processingStatus
+          AND j.cancelRequested = TRUE
+          AND j.workerId = :workerId
+          AND j.leaseToken = :leaseToken
+    """)
+    int cancelProcessingJob(
+            @Param("jobId") Long jobId,
+            @Param("workerId") String workerId,
+            @Param("leaseToken") String leaseToken,
+            @Param("processingStatus") ImportStatus processingStatus,
+            @Param("cancelledStatus") ImportStatus cancelledStatus,
             @Param("now") LocalDateTime now
     );
 
@@ -128,6 +173,7 @@ public interface ImportJobRepository extends JpaRepository<ImportJob, Long> {
         SELECT j.id
         FROM ImportJob j
         WHERE j.status = 'QUEUED'
+          AND j.cancelRequested = FALSE
           AND (j.nextAttemptAt IS NULL OR j.nextAttemptAt <= :now)
         ORDER BY j.createdAt ASC
     """)
@@ -160,6 +206,7 @@ public interface ImportJobRepository extends JpaRepository<ImportJob, Long> {
         j.leaseToken = NULL,
         j.leaseUntil = NULL
     WHERE j.status = :processingStatus
+      AND j.cancelRequested = FALSE
       AND (
           j.leaseUntil IS NULL
           OR j.leaseUntil <= :now
@@ -172,6 +219,29 @@ public interface ImportJobRepository extends JpaRepository<ImportJob, Long> {
             @Param("maxAttempts") int maxAttempts,
             @Param("failureReason") String failureReason,
             @Param("retryAt") LocalDateTime retryAt,
+            @Param("now") LocalDateTime now
+    );
+
+    @Modifying
+    @Query("""
+        UPDATE ImportJob j
+        SET j.status = :cancelledStatus,
+            j.cancelledAt = COALESCE(j.cancelledAt, :now),
+            j.completedAt = :now,
+            j.nextAttemptAt = NULL,
+            j.workerId = NULL,
+            j.leaseToken = NULL,
+            j.leaseUntil = NULL
+        WHERE j.status = :processingStatus
+          AND j.cancelRequested = TRUE
+          AND (
+              j.leaseUntil IS NULL
+              OR j.leaseUntil <= :now
+          )
+    """)
+    int recoverExpiredCancelledJobs(
+            @Param("processingStatus") ImportStatus processingStatus,
+            @Param("cancelledStatus") ImportStatus cancelledStatus,
             @Param("now") LocalDateTime now
     );
 

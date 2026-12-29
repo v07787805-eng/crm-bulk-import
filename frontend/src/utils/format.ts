@@ -12,11 +12,22 @@ export function formatNumber(value: number | null | undefined): string {
   return new Intl.NumberFormat('en-US').format(value);
 }
 
+const NAIVE_ISO_DATETIME_RE =
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
+
+export function parseBackendDate(value: string): Date {
+  const trimmed = value.trim();
+  if (NAIVE_ISO_DATETIME_RE.test(trimmed)) {
+    return new Date(`${trimmed.replace(' ', 'T')}Z`);
+  }
+  return new Date(trimmed);
+}
+
 export function formatDateTime(value: string | null | undefined): string {
   if (!value) return '—';
-  const date = new Date(value);
+  const date = parseBackendDate(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat('en-US', {
+  return new Intl.DateTimeFormat(undefined, {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -31,8 +42,8 @@ export function formatRelativeDuration(
   end: string | null | undefined
 ): string {
   if (!start || !end) return '—';
-  const startMs = new Date(start).getTime();
-  const endMs = new Date(end).getTime();
+  const startMs = parseBackendDate(start).getTime();
+  const endMs = parseBackendDate(end).getTime();
   if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return '—';
   const diffSec = Math.round((endMs - startMs) / 1000);
   if (diffSec < 60) return `${diffSec}s`;

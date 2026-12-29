@@ -12,6 +12,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import com.crm.importapi.storage.FileStorageService;
+import com.crm.importapi.storage.PermanentStorageException;
 import com.crm.importapi.csv.CsvBatchImportService;
 import java.io.ByteArrayInputStream;
 import java.time.LocalDateTime;
@@ -202,6 +203,25 @@ class ImportJobWorkerServiceTest {
                 eq("lease-token-1"),
                 any(IllegalStateException.class),
                 eq(ImportFailureType.RETRYABLE)
+        );
+    }
+
+    @Test
+    void shouldClassifyPermanentStorageExceptionAsPermanentFailure() {
+        when(importJobService.claimJob(eq(1L), anyString()))
+                .thenReturn(Optional.of(claim));
+
+        when(fileStorageService.download("imports/test.csv"))
+                .thenThrow(new PermanentStorageException("Stored file does not exist in S3"));
+
+        assertThrows(IllegalStateException.class, () -> workerService.processJob(1L));
+
+        verify(failureService).handleFailure(
+                eq(1L),
+                anyString(),
+                eq("lease-token-1"),
+                any(PermanentStorageException.class),
+                eq(ImportFailureType.PERMANENT)
         );
     }
 }

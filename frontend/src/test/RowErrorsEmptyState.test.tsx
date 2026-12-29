@@ -37,4 +37,13 @@ describe('RowErrorsEmptyState', () => {
       )
     ).toBeInTheDocument();
   });
+
+  it('shows cancellation message when a CANCELLED job has zero row-level errors', () => {
+    renderWithMantine(<RowErrorsEmptyState status="CANCELLED" />);
+    expect(
+      screen.getByText(
+        'This import was cancelled. No row-level validation errors were recorded for the processed records.'
+      )
+    ).toBeInTheDocument();
+  });
 });

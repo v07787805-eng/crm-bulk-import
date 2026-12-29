@@ -46,6 +46,20 @@ public class ImportJobPersistenceService {
         this.objectMapper = objectMapper;
     }
 
+    @Transactional(readOnly = true)
+    public void validateMappingForTenant(Long tenantId, Long mappingId) {
+        if (tenantId == null || mappingId == null) {
+            throw new IllegalArgumentException("Tenant ID and mapping ID are required");
+        }
+
+        ColumnMapping mapping = mappingRepository.findByIdAndTenantId(mappingId, tenantId)
+                .orElseThrow(() -> new EntityNotFoundException("Mapping not found"));
+
+        if (Boolean.TRUE.equals(mapping.getDeleted())) {
+            throw new EntityNotFoundException("Mapping not found");
+        }
+    }
+
     @Transactional
     public ImportJob createImportJob(
             Long tenantId,
@@ -103,6 +117,10 @@ public class ImportJobPersistenceService {
                 .findByIdAndTenantId(mappingId, tenantId)
                 .orElseThrow(() ->
                         new EntityNotFoundException("Mapping not found"));
+
+        if (Boolean.TRUE.equals(mapping.getDeleted())) {
+            throw new EntityNotFoundException("Mapping not found");
+        }
 
         // 4. Create the import job.
         ImportJob job = new ImportJob();

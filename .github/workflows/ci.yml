@@ -3,9 +3,9 @@ name: Backend & Frontend CI
 
 on:
   push:
-    branches: [main, master, docs/add-project-readme]
+    branches: [main, master, production-hardening, docs/add-project-readme]
   pull_request:
-    branches: [main, master]
+    branches: [main, master, devops]
 
 jobs:
   build:
@@ -51,6 +51,19 @@ jobs:
         run: |
           chmod +x mvnw
           ./mvnw -B clean verify
+
+      - name: Upload JaCoCo coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jacoco-report
+          path: |
+            target/site/jacoco/
+            target/jacoco.exec
+          retention-days: 14
+
+      - name: Validate backend Docker image build
+        run: docker build -t crm-import-api:ci .
 
   frontend-and-e2e:
     name: Frontend Lint, Unit, Build & Playwright E2E
@@ -107,7 +120,7 @@ jobs:
           chmod +x mvnw
           ./mvnw -B package -DskipTests
           java -jar target/*.jar --spring.profiles.active=local &
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if curl -sf http://localhost:8081/actuator/health | grep -q "UP"; then
               echo "Backend is UP"
               break
@@ -139,3 +152,138 @@ jobs:
             frontend/playwright-report/
             frontend/test-results/
           retention-days: 14
+
+  pr-check:
+    name: PR Check
+    runs-on: ubuntu-latest
+    needs: [build, frontend-and-e2e]
+    if: always()
+    steps:
+      - name: Verify backend, Docker, and frontend/E2E checks
+        run: |
+          echo "build=${{ needs.build.result }}"
+          echo "frontend-and-e2e=${{ needs.frontend-and-e2e.result }}"
+          if [ "${{ needs.build.result }}" != "success" ] || [ "${{ needs.frontend-and-e2e.result }}" != "success" ]; then
+            echo "PR Check failed: one or more upstream jobs did not succeed."
+            exit 1
+          fi
+
+  coverage-check:
+    name: Coverage Check
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Download JaCoCo execution data
+        uses: actions/download-artifact@v4
+        with:
+          name: jacoco-report
+          path: target
+
+      - name: Enforce JaCoCo minimum coverage (80% line, 80% branch)
+        run: |
+          chmod +x mvnw
+          ./mvnw -B compile jacoco:check
+
+  sonarqube-cloud-check:
+    name: SonarQube Cloud Check
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Download JaCoCo XML report
+        uses: actions/download-artifact@v4
+        with:
+          name: jacoco-report
+          path: target
+
+      - name: Run SonarQube Cloud analysis and await Quality Gate
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_ORG_OVERRIDE: ${{ vars.SONAR_ORGANIZATION }}
+          SONAR_KEY_OVERRIDE: ${{ vars.SONAR_PROJECT_KEY }}
+        run: |
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "ERROR: SONAR_TOKEN secret is not configured."
+            exit 1
+          fi
+          SONAR_ARGS=(-Dsonar.qualitygate.wait=true -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml)
+          if [ -n "$SONAR_ORG_OVERRIDE" ]; then
+            SONAR_ARGS+=(-Dsonar.organization="$SONAR_ORG_OVERRIDE")
+          fi
+          if [ -n "$SONAR_KEY_OVERRIDE" ]; then
+            SONAR_ARGS+=(-Dsonar.projectKey="$SONAR_KEY_OVERRIDE")
+          fi
+          chmod +x mvnw
+          ./mvnw -B test-compile org.sonarsource.scanner.maven:sonar-maven-plugin:sonar "${SONAR_ARGS[@]}"
+
+  commit-check:
+    name: Commit Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate Conventional Commits
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 - <<'EOF'
+          import os, re, subprocess, sys
+
+          pattern = re.compile(
+              r"^(feat|fix|chore|docs|test|refactor|ci|build|perf|style|revert)"
+              r"(\([a-zA-Z0-9._/-]+\))?!?: .+"
+          )
+          errors = []
+
+          if os.environ.get("EVENT_NAME") == "pull_request":
+              pr_title = (os.environ.get("PR_TITLE") or "").strip()
+              if not pattern.match(pr_title):
+                  errors.append(f"PR title does not follow Conventional Commits: {pr_title!r}")
+
+              base_ref = os.environ.get("BASE_REF") or "main"
+              log_out = subprocess.check_output(
+                  ["git", "log", "--no-merges", "--format=%H %s", f"origin/{base_ref}..HEAD"],
+                  text=True,
+              ).strip()
+              for line in log_out.splitlines():
+                  sha, subject = line.split(" ", 1)
+                  if not pattern.match(subject.strip()):
+                      errors.append(f"Commit {sha[:8]} invalid: {subject!r}")
+          else:
+              subject = subprocess.check_output(["git", "log", "-1", "--format=%s"], text=True).strip()
+              if not pattern.match(subject):
+                  errors.append(f"HEAD commit invalid: {subject!r}")
+
+          if errors:
+              for err in errors:
+                  print(f"ERROR: {err}", file=sys.stderr)
+              sys.exit(1)
+
+          print("All commit messages (and PR title, if applicable) follow Conventional Commits.")
+          EOF

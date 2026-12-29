@@ -1,19 +1,26 @@
 package com.crm.importapi.service;
 
 import com.crm.importapi.repository.ImportJobRepository;
+import jakarta.annotation.PreDestroy;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import org.springframework.context.annotation.Profile;
+
 @Component
-@Profile("local")
+@ConditionalOnProperty(
+        name = "app.scheduler.queued-jobs.enabled",
+        havingValue = "true",
+        matchIfMissing = true
+)
 public class ImportJobScheduler {
 
     private final ImportJobWorkerService workerService;
     private final ImportJobRepository importJobRepository;
+    private volatile boolean acceptingWork = true;
 
     public ImportJobScheduler(
             ImportJobWorkerService workerService,
@@ -23,8 +30,16 @@ public class ImportJobScheduler {
         this.importJobRepository = importJobRepository;
     }
 
+    @PreDestroy
+    public void onShutdown() {
+        this.acceptingWork = false;
+    }
+
     @Scheduled(fixedDelay = 5000)
     public void processQueuedJobs() {
+        if (!acceptingWork) {
+            return;
+        }
 
         List<Long> jobIds =
                 importJobRepository.findQueuedJobIds(
@@ -33,6 +48,9 @@ public class ImportJobScheduler {
                 );
 
         for (Long jobId : jobIds) {
+            if (!acceptingWork) {
+                break;
+            }
             try {
                 workerService.processJob(jobId);
             } catch (Exception exception) {

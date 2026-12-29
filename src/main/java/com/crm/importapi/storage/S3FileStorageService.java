@@ -8,8 +8,10 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
+import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.core.exception.SdkException;
 
 import java.io.InputStream;
@@ -88,6 +90,10 @@ public class S3FileStorageService implements FileStorageService {
 
     @Override
     public InputStream download(String fileKey) {
+        if (fileKey == null || fileKey.isBlank()) {
+            throw new PermanentStorageException("Storage key is missing or invalid");
+        }
+
         try {
             GetObjectRequest request = GetObjectRequest.builder()
                     .bucket(bucketName)
@@ -99,6 +105,23 @@ public class S3FileStorageService implements FileStorageService {
 
             return response;
 
+        } catch (NoSuchKeyException exception) {
+            throw new PermanentStorageException(
+                    "Stored file does not exist in S3",
+                    exception
+            );
+        } catch (S3Exception exception) {
+            int status = exception.statusCode();
+            if (status == 400 || status == 401 || status == 403 || status == 404) {
+                throw new PermanentStorageException(
+                        "Permanent S3 error (HTTP " + status + ") while downloading file",
+                        exception
+                );
+            }
+            throw new IllegalStateException(
+                    "Unable to download file from S3",
+                    exception
+            );
         } catch (SdkException exception) {
             throw new IllegalStateException(
                     "Unable to download file from S3",

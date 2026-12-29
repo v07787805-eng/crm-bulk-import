@@ -26,7 +26,13 @@ public class ImportJobRecoveryService {
 
         LocalDateTime now = LocalDateTime.now();
 
-        return importJobRepository.recoverExpiredJobs(
+        int cancelledRecovered = importJobRepository.recoverExpiredCancelledJobs(
+                ImportStatus.PROCESSING,
+                ImportStatus.CANCELLED,
+                now
+        );
+
+        int recovered = importJobRepository.recoverExpiredJobs(
                 ImportStatus.PROCESSING,
                 ImportStatus.QUEUED,
                 ImportStatus.FAILED,
@@ -35,5 +41,7 @@ public class ImportJobRecoveryService {
                 now.plusSeconds(RETRY_DELAY_SECONDS),
                 now
         );
+
+        return cancelledRecovered + recovered;
     }
 }

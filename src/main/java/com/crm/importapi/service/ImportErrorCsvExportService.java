@@ -70,9 +70,9 @@ public class ImportErrorCsvExportService {
 
                     csvPrinter.printRecord(
                             error.getRecordNumber(),
-                            error.getColumnName(),
-                            error.getRejectedValue(),
-                            error.getErrorMessage(),
+                            sanitizeCsvCell(error.getColumnName()),
+                            sanitizeCsvCell(error.getRejectedValue()),
+                            sanitizeCsvCell(error.getErrorMessage()),
                             error.getCreatedAt()
                     );
                 }
@@ -86,5 +86,32 @@ public class ImportErrorCsvExportService {
                 pageNumber++;
             }
         }
+    }
+
+    static String sanitizeCsvCell(String value) {
+        if (value == null || value.isEmpty()) {
+            return value;
+        }
+
+        char first = value.charAt(0);
+        if (isFormulaTrigger(first)) {
+            return "'" + value;
+        }
+
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (!Character.isWhitespace(ch) && ch != '\t' && ch != '\r' && ch != '\n') {
+                if (isFormulaTrigger(ch)) {
+                    return "'" + value;
+                }
+                break;
+            }
+        }
+
+        return value;
+    }
+
+    private static boolean isFormulaTrigger(char ch) {
+        return ch == '=' || ch == '+' || ch == '-' || ch == '@' || ch == '\t' || ch == '\r';
     }
 }

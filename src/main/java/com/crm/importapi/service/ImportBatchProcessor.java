@@ -14,10 +14,19 @@ import com.crm.importapi.repository.ImportCheckpointRepository;
 import com.crm.importapi.repository.ImportErrorRepository;
 import com.crm.importapi.repository.ImportJobRepository;
 import com.crm.importapi.repository.ImportRowRepository;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
+import java.sql.Savepoint;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.LocalDateTime;
@@ -135,6 +144,8 @@ public class ImportBatchProcessor {
                 : Set.of();
 
         List<Customer> customers = new ArrayList<>();
+        List<Long> customerRecordNumbers = new ArrayList<>();
+        List<ImportRow> customerImportRows = dryRun ? List.of() : new ArrayList<>();
         List<ImportError> errors = new ArrayList<>();
         List<ImportRow> importRows = dryRun ? List.of() : new ArrayList<>(rows.size());
 
@@ -215,6 +226,8 @@ public class ImportBatchProcessor {
                     customer.setPhone(row.phone());
                     customer.setCountryCode(row.countryCode());
                     customers.add(customer);
+                    customerRecordNumbers.add(row.recordNumber());
+                    customerImportRows.add(importRow);
                     createdCount++;
                 }
             }
@@ -223,7 +236,17 @@ public class ImportBatchProcessor {
         Timestamp nowTs = Timestamp.valueOf(LocalDateTime.now());
 
         if (!dryRun && !customers.isEmpty()) {
-            batchInsertCustomers(tenantId, customers, nowTs);
+            long duplicateConflicts = insertCustomersWithDuplicateFallback(
+                    job,
+                    tenantId,
+                    customers,
+                    customerRecordNumbers,
+                    customerImportRows,
+                    errors,
+                    nowTs
+            );
+            createdCount -= duplicateConflicts;
+            failedCount += duplicateConflicts;
         }
 
         if (!errors.isEmpty()) {
@@ -244,6 +267,148 @@ public class ImportBatchProcessor {
         checkpointRepository.save(checkpoint);
     }
 
+    private long insertCustomersWithDuplicateFallback(
+            ImportJob job,
+            Long tenantId,
+            List<Customer> customers,
+            List<Long> customerRecordNumbers,
+            List<ImportRow> customerImportRows,
+            List<ImportError> errors,
+            Timestamp nowTs
+    ) {
+        DataSource dataSource = jdbcTemplate.getDataSource();
+        if (dataSource == null) {
+            throw new IllegalStateException("DataSource is required for savepoint-isolated customer batch insert");
+        }
+
+        Connection con = DataSourceUtils.getConnection(dataSource);
+        if (con == null) {
+            throw new IllegalStateException("Transaction-bound JDBC connection is required for customer batch insert");
+        }
+
+        Savepoint batchSavepoint;
+        try {
+            batchSavepoint = con.setSavepoint("batch_customers");
+            if (batchSavepoint == null) {
+                throw new IllegalStateException("Failed to create batch savepoint before customer insert");
+            }
+
+            try {
+                batchInsertCustomers(tenantId, customers, nowTs);
+                con.releaseSavepoint(batchSavepoint);
+                return 0L;
+            } catch (DataIntegrityViolationException ex) {
+                if (!isDuplicateCustomerKeyException(ex)) {
+                    throw ex;
+                }
+                con.rollback(batchSavepoint);
+                return insertCustomersIndividually(
+                        job,
+                        tenantId,
+                        customers,
+                        customerRecordNumbers,
+                        customerImportRows,
+                        errors,
+                        nowTs,
+                        con
+                );
+            }
+        } catch (SQLException sqlEx) {
+            throw new IllegalStateException("Database savepoint error during customer batch insert", sqlEx);
+        } finally {
+            DataSourceUtils.releaseConnection(con, dataSource);
+        }
+    }
+
+    private long insertCustomersIndividually(
+            ImportJob job,
+            Long tenantId,
+            List<Customer> customers,
+            List<Long> customerRecordNumbers,
+            List<ImportRow> customerImportRows,
+            List<ImportError> errors,
+            Timestamp nowTs,
+            Connection con
+    ) throws SQLException {
+        long duplicateConflicts = 0L;
+        for (int i = 0; i < customers.size(); i++) {
+            Customer customer = customers.get(i);
+            Savepoint rowSavepoint = con.setSavepoint("customer_row_" + i);
+            if (rowSavepoint == null) {
+                throw new IllegalStateException("Failed to create row savepoint before individual customer insert");
+            }
+            try {
+                jdbcTemplate.update(con1 -> {
+                    PreparedStatement ps = con1.prepareStatement(INSERT_CUSTOMER_SQL);
+                    setCustomerStatementValues(ps, tenantId, customer, nowTs);
+                    return ps;
+                });
+                con.releaseSavepoint(rowSavepoint);
+            } catch (DataIntegrityViolationException rowEx) {
+                if (!isDuplicateCustomerKeyException(rowEx)) {
+                    throw rowEx;
+                }
+                con.rollback(rowSavepoint);
+                duplicateConflicts++;
+                if (i < customerImportRows.size()) {
+                    customerImportRows.get(i).setStatus(ImportRowStatus.FAILED);
+                }
+                ImportError error = new ImportError();
+                error.setJob(job);
+                error.setRecordNumber(customerRecordNumbers.get(i));
+                error.setColumnName("external_ref");
+                error.setRejectedValue(customer.getExternalRef());
+                error.setErrorMessage("External reference already exists");
+                errors.add(error);
+            }
+        }
+        return duplicateConflicts;
+    }
+
+    private boolean isDuplicateCustomerKeyException(DataIntegrityViolationException ex) {
+        Throwable current = ex;
+        while (current != null) {
+            if (current instanceof SQLException sqlEx) {
+                String msg = sqlEx.getMessage();
+                if (sqlEx.getErrorCode() == 1062
+                        && msg != null
+                        && msg.contains("uk_customer_tenant_external_ref")) {
+                    return true;
+                }
+            }
+            current = current.getCause();
+        }
+        if (ex instanceof DuplicateKeyException) {
+            String msg = ex.getMessage();
+            return msg != null && msg.contains("uk_customer_tenant_external_ref");
+        }
+        return false;
+    }
+
+    private void setCustomerStatementValues(
+            PreparedStatement ps,
+            Long tenantId,
+            Customer customer,
+            Timestamp nowTs
+    ) throws SQLException {
+        ps.setLong(1, tenantId);
+        ps.setString(2, customer.getExternalRef());
+        ps.setString(3, customer.getFullName());
+        ps.setString(4, customer.getEmail());
+        if (customer.getPhone() != null) {
+            ps.setString(5, customer.getPhone());
+        } else {
+            ps.setNull(5, Types.VARCHAR);
+        }
+        if (customer.getCountryCode() != null) {
+            ps.setString(6, customer.getCountryCode());
+        } else {
+            ps.setNull(6, Types.CHAR);
+        }
+        ps.setTimestamp(7, nowTs);
+        ps.setTimestamp(8, nowTs);
+    }
+
     private void batchInsertCustomers(
             Long tenantId,
             List<Customer> customers,
@@ -253,24 +418,7 @@ public class ImportBatchProcessor {
                 INSERT_CUSTOMER_SQL,
                 customers,
                 JDBC_BATCH_SIZE,
-                (ps, customer) -> {
-                    ps.setLong(1, tenantId);
-                    ps.setString(2, customer.getExternalRef());
-                    ps.setString(3, customer.getFullName());
-                    ps.setString(4, customer.getEmail());
-                    if (customer.getPhone() != null) {
-                        ps.setString(5, customer.getPhone());
-                    } else {
-                        ps.setNull(5, Types.VARCHAR);
-                    }
-                    if (customer.getCountryCode() != null) {
-                        ps.setString(6, customer.getCountryCode());
-                    } else {
-                        ps.setNull(6, Types.CHAR);
-                    }
-                    ps.setTimestamp(7, nowTs);
-                    ps.setTimestamp(8, nowTs);
-                }
+                (ps, customer) -> setCustomerStatementValues(ps, tenantId, customer, nowTs)
         );
     }
 
