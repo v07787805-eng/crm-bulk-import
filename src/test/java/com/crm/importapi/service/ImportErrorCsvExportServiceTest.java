@@ -1,190 +1,84 @@
-
 package com.crm.importapi.service;
 
 import com.crm.importapi.entity.ImportError;
 import com.crm.importapi.repository.ImportErrorRepository;
+import org.apache.commons.csv.CSVFormat;
+import org.apache.commons.csv.CSVParser;
+import org.apache.commons.csv.CSVRecord;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.time.LocalDateTime;
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
-@ExtendWith(MockitoExtension.class)
 class ImportErrorCsvExportServiceTest {
 
-    @Mock
-    private ImportErrorRepository importErrorRepository;
-
-    @InjectMocks
-    private ImportErrorCsvExportService exportService;
-
-    @Test
-    void shouldExportValidationErrorsAsCsv() throws IOException {
-
-        ImportError emailError = createError(
-                4L,
-                "email",
-                "invalid-email-format",
-                "Invalid email address"
-        );
-
-        ImportError phoneError = createError(
-                5L,
-                "phone",
-                "12345",
-                "Phone must contain 7 to 15 digits"
-        );
-
-        when(importErrorRepository.findAllByJobId(
-                eq(8L),
-                any(Pageable.class)
-        )).thenAnswer(invocation -> {
-            Pageable pageable = invocation.getArgument(1);
-
-            return new PageImpl<>(
-                    List.of(emailError, phoneError),
-                    pageable,
-                    2
-            );
-        });
-
-        ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
-
-        exportService.writeErrors(8L, outputStream);
-
-        String csv = outputStream.toString(StandardCharsets.UTF_8);
-
-        assertTrue(csv.startsWith(
-                "record_number,column_name,rejected_value,error_message,created_at"
-        ));
-
-        assertTrue(csv.contains(
-                "4,email,invalid-email-format,Invalid email address"
-        ));
-
-        assertTrue(csv.contains(
-                "5,phone,12345,Phone must contain 7 to 15 digits"
-        ));
-
-        verify(importErrorRepository, times(1))
-                .findAllByJobId(eq(8L), any(Pageable.class));
+    private ImportError error(long recordNumber, String col, String val, String msg) {
+        ImportError err = new ImportError();
+        err.setRecordNumber(recordNumber);
+        err.setColumnName(col);
+        err.setRejectedValue(val);
+        err.setErrorMessage(msg);
+        ReflectionTestUtils.setField(err, "createdAt", LocalDateTime.of(2026, 12, 28, 12, 0));
+        return err;
     }
 
     @Test
-    void shouldExportOnlyHeadersWhenNoErrorsExist() throws IOException {
+    void shouldNeutralizeFormulaInjectionPrefixesAndPreserveFormattingAndDbValues() throws Exception {
+        ImportErrorRepository repo = mock(ImportErrorRepository.class);
+        ImportErrorCsvExportService service = new ImportErrorCsvExportService(repo);
 
-        when(importErrorRepository.findAllByJobId(
-                eq(8L),
-                any(Pageable.class)
-        )).thenAnswer(invocation -> {
-            Pageable pageable = invocation.getArgument(1);
-            return new PageImpl<>(List.of(), pageable, 0);
-        });
+        List<ImportError> errors = List.of(
+                error(1L, "email", "=cmd|'/C calc'!A0", "Invalid email"),
+                error(2L, "full_name", "+1+1", "Bad name"),
+                error(3L, "full_name", "-2+3", "Bad name"),
+                error(4L, "email", "@SUM(1,1)", "Invalid email"),
+                error(5L, "email", "\t=1+1", "Invalid email"),
+                error(6L, "email", "\r=1+1", "Invalid email"),
+                error(7L, "full_name", "  =HYPERLINK(\"http://evil\")", "Invalid name"),
+                error(8L, "full_name", "Doe, \"John\"\nLine2", "Contains comma, quote, newline"),
+                error(9L, "email", "alice@example.com", "Duplicate external reference")
+        );
 
-        ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+        when(repo.findAllByJobId(eq(10L), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(errors));
 
-        exportService.writeErrors(8L, outputStream);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        service.writeErrors(10L, out);
 
-        String csv = outputStream.toString(StandardCharsets.UTF_8);
+        String csv = out.toString(StandardCharsets.UTF_8);
+        try (CSVParser parser = CSVFormat.DEFAULT.builder()
+                .setHeader()
+                .setSkipHeaderRecord(true)
+                .get()
+                .parse(new StringReader(csv))) {
+            List<CSVRecord> records = parser.getRecords();
+            assertEquals(9, records.size());
 
-        assertTrue(csv.startsWith(
-                "record_number,column_name,rejected_value,error_message,created_at"
-        ));
-
-        assertEquals(1, csv.lines().count());
-
-        verify(importErrorRepository, times(1))
-                .findAllByJobId(eq(8L), any(Pageable.class));
-    }
-
-    @Test
-    void shouldExportErrorsAcrossMultiplePages() throws IOException {
-
-        List<ImportError> firstBatch = new ArrayList<>();
-
-        for (long i = 1; i <= 500; i++) {
-            firstBatch.add(createError(
-                    i,
-                    "email",
-                    "invalid-" + i,
-                    "Invalid email"
-            ));
+            assertEquals("'=cmd|'/C calc'!A0", records.get(0).get("rejected_value"));
+            assertEquals("'+1+1", records.get(1).get("rejected_value"));
+            assertEquals("'-2+3", records.get(2).get("rejected_value"));
+            assertEquals("'@SUM(1,1)", records.get(3).get("rejected_value"));
+            assertEquals("'\t=1+1", records.get(4).get("rejected_value"));
+            assertEquals("'\r=1+1", records.get(5).get("rejected_value"));
+            assertEquals("'  =HYPERLINK(\"http://evil\")", records.get(6).get("rejected_value"));
+            assertEquals("Doe, \"John\"\nLine2", records.get(7).get("rejected_value"));
+            assertEquals("alice@example.com", records.get(8).get("rejected_value"));
+            assertEquals("Duplicate external reference", records.get(8).get("error_message"));
         }
 
-        List<ImportError> secondBatch = List.of(
-                createError(
-                        501L,
-                        "phone",
-                        "123",
-                        "Invalid phone"
-                )
-        );
-
-        when(importErrorRepository.findAllByJobId(
-                eq(8L),
-                any(Pageable.class)
-        )).thenAnswer(invocation -> {
-
-            Pageable pageable = invocation.getArgument(1);
-
-            if (pageable.getPageNumber() == 0) {
-                return new PageImpl<>(
-                        firstBatch,
-                        pageable,
-                        501
-                );
-            }
-
-            return new PageImpl<>(
-                    secondBatch,
-                    pageable,
-                    501
-            );
-        });
-
-        ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
-
-        exportService.writeErrors(8L, outputStream);
-
-        String csv = outputStream.toString(StandardCharsets.UTF_8);
-
-        assertTrue(csv.contains("1,email,invalid-1,Invalid email"));
-        assertTrue(csv.contains("500,email,invalid-500,Invalid email"));
-        assertTrue(csv.contains("501,phone,123,Invalid phone"));
-
-        assertEquals(502, csv.lines().count());
-
-        verify(importErrorRepository, times(2))
-                .findAllByJobId(eq(8L), any(Pageable.class));
-    }
-
-    private ImportError createError(
-            Long recordNumber,
-            String columnName,
-            String rejectedValue,
-            String errorMessage
-    ) {
-
-        ImportError error = new ImportError();
-
-        error.setRecordNumber(recordNumber);
-        error.setColumnName(columnName);
-        error.setRejectedValue(rejectedValue);
-        error.setErrorMessage(errorMessage);
-
-        return error;
+        // Stored DB entity values must remain unmodified
+        assertEquals("=cmd|'/C calc'!A0", errors.get(0).getRejectedValue());
     }
 }

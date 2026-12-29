@@ -25,14 +25,21 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -70,6 +77,9 @@ class ImportBatchProcessorIntegrationTest {
 
     @Autowired
     private CustomerRepository customerRepository;
+
+    @MockitoSpyBean
+    private JdbcTemplate jdbcTemplate;
 
     @Autowired
     private ImportRowRepository rowRepository;
@@ -371,5 +381,120 @@ class ImportBatchProcessorIntegrationTest {
         assertThat(cancelled.getTotalRecords() - cancelled.getProcessedRecords()).isEqualTo(2L);
         assertThat(customerRepository.existsByTenantIdAndExternalRef(tenantA.getId(), "CAN-1")).isTrue();
         assertThat(customerRepository.existsByTenantIdAndExternalRef(tenantA.getId(), "CAN-2")).isTrue();
+    }
+
+    @Test
+    void shouldHandleConcurrentDuplicateExternalRefAcrossJobsWithoutRollingBackValidRows() throws Exception {
+        ImportJob job1 = createProcessingJob(tenantA, userA, mappingA, false, 1L, "w-conc-1", "t-conc-1");
+        ImportJob job2 = createProcessingJob(tenantA, userA, mappingA, false, 3L, "w-conc-2", "t-conc-2");
+
+        // Pre-create checkpoints so concurrent jobs lock distinct checkpoint rows rather than the gap
+        ImportCheckpoint cp1 = new ImportCheckpoint();
+        cp1.setJob(job1);
+        cp1.setLastCommittedRecordNumber(0L);
+        checkpointRepository.save(cp1);
+
+        ImportCheckpoint cp2 = new ImportCheckpoint();
+        cp2.setJob(job2);
+        cp2.setLastCommittedRecordNumber(0L);
+        checkpointRepository.save(cp2);
+
+        CountDownLatch job2ReadyToInsert = new CountDownLatch(1);
+        CountDownLatch job1Committed = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean job2HitDuplicateKey = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+        org.mockito.Mockito.doAnswer(inv -> {
+            String sql = inv.getArgument(0);
+            boolean isJob2CustomerInsert = Thread.currentThread().getName().startsWith("job2-thread")
+                    && sql != null && sql.startsWith("INSERT INTO customer");
+            if (isJob2CustomerInsert) {
+                job2ReadyToInsert.countDown();
+                assertThat(job1Committed.await(10, TimeUnit.SECONDS)).isTrue();
+            }
+            try {
+                return inv.callRealMethod();
+            } catch (Throwable t) {
+                if (isJob2CustomerInsert && t instanceof org.springframework.dao.DataIntegrityViolationException) {
+                    job2HitDuplicateKey.set(true);
+                }
+                throw t;
+            }
+        }).when(jdbcTemplate).batchUpdate(
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyCollection(),
+                org.mockito.ArgumentMatchers.anyInt(),
+                org.mockito.ArgumentMatchers.any()
+        );
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> f2 = pool.submit(() -> {
+                Thread.currentThread().setName("job2-thread");
+                batchProcessor.processBatch(job2.getId(), "w-conc-2", "t-conc-2", List.of(
+                        new ImportBatchRow(1L, "CONC-B1", "Beta", "beta@example.com", "9190000003", "US", List.of()),
+                        new ImportBatchRow(2L, "CONC-DUP", "Second", "second@example.com", "9190000004", "US", List.of()),
+                        new ImportBatchRow(3L, "CONC-B2", "Gamma", "gamma@example.com", "9190000005", "US", List.of())
+                ));
+                return null;
+            });
+
+            assertThat(job2ReadyToInsert.await(10, TimeUnit.SECONDS)).isTrue();
+
+            Future<?> f1 = pool.submit(() -> {
+                Thread.currentThread().setName("job1-thread");
+                batchProcessor.processBatch(job1.getId(), "w-conc-1", "t-conc-1", List.of(
+                        new ImportBatchRow(1L, "CONC-DUP", "First", "first@example.com", "9190000001", "US", List.of())
+                ));
+                return null;
+            });
+            f1.get(30, TimeUnit.SECONDS);
+            job1Committed.countDown();
+            f2.get(30, TimeUnit.SECONDS);
+        } finally {
+            org.mockito.Mockito.reset(jdbcTemplate);
+            pool.shutdownNow();
+        }
+
+        assertThat(job2HitDuplicateKey.get()).isTrue();
+
+        ImportJob reloaded1 = jobRepository.findById(job1.getId()).orElseThrow();
+        ImportJob reloaded2 = jobRepository.findById(job2.getId()).orElseThrow();
+
+        assertThat(reloaded1.getProcessedRecords()).isEqualTo(1L);
+        assertThat(reloaded1.getCreatedRecords()).isEqualTo(1L);
+        assertThat(reloaded1.getFailedRecords()).isEqualTo(0L);
+
+        assertThat(reloaded2.getProcessedRecords()).isEqualTo(3L);
+        assertThat(reloaded2.getCreatedRecords()).isEqualTo(2L);
+        assertThat(reloaded2.getFailedRecords()).isEqualTo(1L);
+
+        assertThat(customerRepository.existsByTenantIdAndExternalRef(tenantA.getId(), "CONC-DUP")).isTrue();
+        assertThat(customerRepository.existsByTenantIdAndExternalRef(tenantA.getId(), "CONC-B1")).isTrue();
+        assertThat(customerRepository.existsByTenantIdAndExternalRef(tenantA.getId(), "CONC-B2")).isTrue();
+
+        assertThat(errorRepository.findAllByJobId(job1.getId(), PageRequest.of(0, 10)).getContent()).isEmpty();
+        var job2Errors = errorRepository.findAllByJobId(job2.getId(), PageRequest.of(0, 10)).getContent();
+        assertThat(job2Errors).hasSize(1);
+        assertThat(job2Errors.get(0).getRecordNumber()).isEqualTo(2L);
+        assertThat(job2Errors.get(0).getColumnName()).isEqualTo("external_ref");
+        assertThat(job2Errors.get(0).getRejectedValue()).isEqualTo("CONC-DUP");
+        assertThat(job2Errors.get(0).getErrorMessage()).isEqualTo("External reference already exists");
+
+        // Tenant isolation: tenantB can still import CONC-DUP
+        ImportJob jobTenantB = createProcessingJob(tenantB, userB, mappingRepository.findAllByTenantId(tenantB.getId()).stream().findFirst().orElseGet(() -> {
+            ColumnMapping m = new ColumnMapping();
+            m.setTenant(tenantB);
+            m.setCreatedBy(userB);
+            m.setName("Tenant B Map");
+            m.setMappingFamilyId(UUID.randomUUID().toString());
+            m.setVersion(1);
+            m.setMappingRules(MAPPING_JSON);
+            m.setDeleted(false);
+            return mappingRepository.save(m);
+        }), false, 1L, "w-b", "t-b");
+        batchProcessor.processBatch(jobTenantB.getId(), "w-b", "t-b", List.of(
+                new ImportBatchRow(1L, "CONC-DUP", "TenantB", "tb@example.com", "9190000009", "US", List.of())
+        ));
+        assertThat(customerRepository.existsByTenantIdAndExternalRef(tenantB.getId(), "CONC-DUP")).isTrue();
     }
 }

@@ -12,6 +12,7 @@ import com.crm.importapi.storage.FileStorageService;
 import com.crm.importapi.storage.StoredFile;
 import com.crm.importapi.validation.CsvEncodingValidator;
 import com.crm.importapi.validation.CsvFileValidator;
+import jakarta.persistence.EntityNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -43,8 +44,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ImportServiceEdgeCasesTest {
@@ -150,10 +151,24 @@ class ImportServiceEdgeCasesTest {
     }
 
     @Test
-    void shouldReturnExistingResponseOnDataIntegrityViolationRace() {
+    void shouldRejectInvalidOrCrossTenantMappingBeforeUploadingToS3() {
+        MockMultipartFile file = sampleCsv();
+        doThrow(new EntityNotFoundException("Mapping not found"))
+                .when(persistenceService).validateMappingForTenant(1L, 999L);
+
+        assertThrows(EntityNotFoundException.class,
+                () -> importService.createImport(1L, 2L, file, 999L, false, null));
+
+        verifyNoInteractions(fileStorageService);
+    }
+
+    @Test
+    void shouldReturnExistingResponseAndDeleteOrphanedFileOnDataIntegrityViolationRace() {
         MockMultipartFile file = sampleCsv();
         when(fileStorageService.upload(any(), any(), any(), anyLong()))
-                .thenReturn(new StoredFile("k", "customers.csv", 10L, "abc"));
+                .thenReturn(new StoredFile("k-race", "customers.csv", 10L, "abc"))
+                .thenReturn(new StoredFile("k-diff", "customers.csv", 10L, "abc"))
+                .thenReturn(new StoredFile("k-null-job", "customers.csv", 10L, "abc"));
 
         final String[] capturedHash = new String[1];
         when(persistenceService.createImportJob(any(), any(), any(), any(), any(), eq("k-race"), anyString(), anyLong()))
@@ -178,9 +193,28 @@ class ImportServiceEdgeCasesTest {
 
         CreateImportResponse response = importService.createImport(1L, 2L, file, 7L, true, "k-race");
         assertEquals(77L, response.jobId());
-        verify(fileStorageService, never()).delete(anyString());
+        verify(fileStorageService).delete("k-race");
 
-        // Also test existingJob == null branch
+        // Same key + different payload during race -> 409 CONFLICT + second uploaded file deleted
+        when(idempotencyRepository.findByTenantIdAndIdempotencyKey(1L, "k-diff"))
+                .thenReturn(Optional.empty())
+                .thenAnswer(inv -> {
+                    ImportIdempotency idem = new ImportIdempotency();
+                    idem.setRequestHash("different-payload-hash");
+                    idem.setJob(existingJob);
+                    return Optional.of(idem);
+                });
+        when(persistenceService.createImportJob(any(), any(), any(), any(), any(), eq("k-diff"), anyString(), anyLong()))
+                .thenThrow(new DataIntegrityViolationException("race-diff"));
+
+        ResponseStatusException diffConflict = assertThrows(
+                ResponseStatusException.class,
+                () -> importService.createImport(1L, 2L, file, 7L, true, "k-diff")
+        );
+        assertEquals(HttpStatus.CONFLICT, diffConflict.getStatusCode());
+        verify(fileStorageService).delete("k-diff");
+
+        // Also test existingJob == null branch -> 409 CONFLICT + second uploaded file deleted
         when(idempotencyRepository.findByTenantIdAndIdempotencyKey(1L, "k-null-job"))
                 .thenReturn(Optional.empty())
                 .thenAnswer(inv -> {
@@ -197,6 +231,59 @@ class ImportServiceEdgeCasesTest {
                 () -> importService.createImport(1L, 2L, file, 7L, true, "k-null-job")
         );
         assertEquals(HttpStatus.CONFLICT, inProgress.getStatusCode());
+        verify(fileStorageService).delete("k-null-job");
+    }
+
+    @Test
+    void shouldPreserveResponseOrExceptionWhenOrphanCleanupFailsOnIdempotencyRace() {
+        MockMultipartFile file = sampleCsv();
+        when(fileStorageService.upload(any(), any(), any(), anyLong()))
+                .thenReturn(new StoredFile("k-clean-fail", "customers.csv", 10L, "abc"))
+                .thenReturn(new StoredFile("k-conflict-clean-fail", "customers.csv", 10L, "abc"));
+
+        final String[] capturedHash = new String[1];
+        when(persistenceService.createImportJob(any(), any(), any(), any(), any(), eq("k-clean-fail"), anyString(), anyLong()))
+                .thenAnswer(inv -> {
+                    capturedHash[0] = inv.getArgument(6);
+                    throw new DataIntegrityViolationException("race");
+                });
+
+        ImportJob existingJob = new ImportJob();
+        ReflectionTestUtils.setField(existingJob, "id", 88L);
+        existingJob.setStatus(ImportStatus.QUEUED);
+        existingJob.setDryRun(false);
+
+        when(idempotencyRepository.findByTenantIdAndIdempotencyKey(1L, "k-clean-fail"))
+                .thenReturn(Optional.empty())
+                .thenAnswer(inv -> {
+                    ImportIdempotency idem = new ImportIdempotency();
+                    idem.setRequestHash(capturedHash[0]);
+                    idem.setJob(existingJob);
+                    return Optional.of(idem);
+                });
+        doThrow(new RuntimeException("s3 delete failed")).when(fileStorageService).delete("k-clean-fail");
+
+        CreateImportResponse response = importService.createImport(1L, 2L, file, 7L, false, "k-clean-fail");
+        assertEquals(88L, response.jobId());
+
+        when(idempotencyRepository.findByTenantIdAndIdempotencyKey(1L, "k-conflict-clean-fail"))
+                .thenReturn(Optional.empty())
+                .thenAnswer(inv -> {
+                    ImportIdempotency idem = new ImportIdempotency();
+                    idem.setRequestHash("other-hash");
+                    idem.setJob(existingJob);
+                    return Optional.of(idem);
+                });
+        when(persistenceService.createImportJob(any(), any(), any(), any(), any(), eq("k-conflict-clean-fail"), anyString(), anyLong()))
+                .thenThrow(new DataIntegrityViolationException("race-conflict"));
+        doThrow(new RuntimeException("s3 delete failed 2")).when(fileStorageService).delete("k-conflict-clean-fail");
+
+        ResponseStatusException conflict = assertThrows(
+                ResponseStatusException.class,
+                () -> importService.createImport(1L, 2L, file, 7L, false, "k-conflict-clean-fail")
+        );
+        assertEquals(HttpStatus.CONFLICT, conflict.getStatusCode());
+        assertEquals(1, conflict.getSuppressed().length);
     }
 
     @Test

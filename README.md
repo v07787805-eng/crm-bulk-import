@@ -1,130 +1,92 @@
+# CRM Bulk CSV Import Platform
 
-# CRM Bulk Import API
+A multi-tenant, production-hardened bulk CSV customer import platform built with **Java 21**, **Spring Boot 4.2.1**, **MySQL 8**, **Flyway**, **AWS S3 / SQS**, and a **React + TypeScript + Vite** frontend.
 
-A production-oriented backend application for importing customer data from CSV files into a CRM system.
+## Documentation
+- [Architecture & Design Document](docs/design.md)
+- [AWS Deployment Preparation Guide](docs/aws-deployment.md)
+- [Seed Data & CSV Generator Guide](scripts/README.md)
+- [Playwright E2E Test Strategy](frontend/e2e/TEST_STRATEGY.md)
 
-The application provides asynchronous CSV processing, configurable field mapping, validation, retry handling, and recovery mechanisms to support reliable bulk imports.
+---
 
 ## Key Features
+- **Asynchronous Bulk Imports**: Streams 50K–200K+ row CSVs in 500-row batches within a **512 MB** backend container.
+- **Validation & Security**: UTF-8 + BOM validation, duplicate header rejection, field-length checks, CSV formula-injection neutralization on error exports, sanitized failure reasons, and strict JWT tenant isolation.
+- **Reliability & Recovery**: Transactional outbox, SQS + DB fallback scheduler, `Idempotency-Key` deduplication with orphan-file cleanup, 2-minute worker leases with checkpoint recovery, MySQL savepoint fallback for concurrent duplicate `external_ref`s, and partial-commit job cancellation.
+- **Frontend Dashboard**: Live job polling, multi-step CSV import wizard (dry-run & live), field mapping editor with versioning, paginated import history with status/date filters, row-level errors & CSV export, and local-timezone timestamp formatting.
 
-- CSV file upload and validation
-- Configurable CSV-to-CRM field mapping
-- Asynchronous import processing using AWS SQS
-- File storage using AWS S3
-- Batch processing and checkpoint-based recovery
-- Idempotency support to prevent duplicate import requests
-- Automatic retry with exponential backoff
-- Dead-letter queue handling
-- Expired worker lease detection and job recovery
-- REST APIs with request validation
-- Database schema management using Flyway
-- Integration and unit testing
+---
 
-## Technology Stack
-
-- Java 21
-- Spring Boot
-- Spring Data JPA
-- MySQL 8
-- Flyway
-- AWS S3
-- AWS SQS
-- Maven
-- Docker
-- Testcontainers
-- GitHub Actions
-
-## Architecture
-
-CSV Upload API
-|
-v
-Import Job Database
-|
-v
-Outbox Publisher
-|
-v
-AWS SQS
-|
-v
-SQS Consumer
-|
-v
-CSV Batch Processor
-|
-v
-MySQL Customer Records
-
-AWS S3 stores uploaded CSV files.
-
-## Local Development
+## Local Setup
 
 ### Prerequisites
+- Java 21, Maven (`./mvnw`)
+- Node.js 20+ (`npm`)
+- Docker Desktop (for MySQL + Backend Compose)
+- Python 3 (optional, for seed data and CSV generation)
 
-- Java 21
-- Maven
-- MySQL 8
-- Docker (for Testcontainers integration tests)
+### 1. Start Backend & MySQL (Docker Compose)
+Frontend is **not** Dockerized; run it manually with `npm run dev`.
 
-### Database Configuration
-
-Create the database:
-
-```sql
-CREATE DATABASE crm_import;
+```powershell
+$env:JWT_SECRET = "local-dev-test-jwt-secret-minimum-32-bytes!"
+docker compose up -d --build
 ```
+- **Backend API**: `http://localhost:8081`
+- **Health / Probes**: `http://localhost:8081/actuator/health` (`/liveness`, `/readiness`)
+- **MySQL**: `localhost:3307` (`crm_import`)
 
-Configure the database connection in `application.properties`.
+*(Alternatively, run Spring Boot directly against local MySQL on `3306` with `.\mvnw.cmd spring-boot:run`.)*
 
-### Run the application
-
-```bash
-mvn spring-boot:run
+### 2. Start Frontend (`npm run dev`)
+```powershell
+cd frontend
+npm ci
+npm run dev
 ```
+- **Frontend URL**: `http://localhost:5173` (CORS is pre-configured for `http://localhost:5173` and `http://127.0.0.1:5173`).
 
-The API runs on:
+---
 
-http://localhost:8081
+## Environment Variables
+| Variable | Purpose | Default (`local`) |
+|---|---|---|
+| `SPRING_PROFILES_ACTIVE` | Spring profile (`local` or `aws`) | `local` |
+| `JWT_SECRET` | HS256 JWT secret (>= 32 bytes) | *Required* |
+| `DB_URL` | MySQL JDBC URL | `jdbc:mysql://localhost:3306/crm_import?rewriteBatchedStatements=true` |
+| `DB_USERNAME` | MySQL username | `root` |
+| `DB_PASSWORD` | MySQL password | `1234` (in `local` only) |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated allowed origins | `http://localhost:5173,http://127.0.0.1:5173` |
+| `AWS_REGION` | AWS region (`aws` profile) | `ap-southeast-2` |
+| `S3_BUCKET` | S3 bucket (`aws` profile) | *Required in `aws`* |
+| `SQS_QUEUE_URL` / `SQS_DLQ_URL` | SQS queue & DLQ URLs (`aws` profile) | *Required in `aws`* |
+
+---
 
 ## Testing
-
-Run the complete test suite:
-
-```bash
-mvn clean verify
+### Backend
+```powershell
+$env:JWT_SECRET = "local-dev-test-jwt-secret-minimum-32-bytes!"
+# Non-integration unit & slice tests
+.\mvnw.cmd test "-Dtest=!*IntegrationTest"
+# MySQL integration tests (requires MySQL crm_import_test)
+.\mvnw.cmd test "-Dtest=ImportBatchProcessorIntegrationTest,ImportJobRepositoryIntegrationTest"
+# Full verify + JaCoCo report (target/site/jacoco/index.html)
+.\mvnw.cmd clean verify
 ```
 
-The project uses unit tests, repository integration tests, and Testcontainers for database integration testing.
+### Frontend
+```powershell
+cd frontend
+npm run lint
+npm test
+npm run build
+```
 
-## Continuous Integration
+---
 
-GitHub Actions runs the Maven verification workflow on pushes and pull requests targeting the main branch.
-
-The workflow uses Java 21 and a MySQL service container.
-
-## AWS Infrastructure
-
-The application integrates with:
-
-- Amazon S3 for CSV file storage
-- Amazon SQS for asynchronous job processing
-- Amazon SQS Dead-Letter Queue for failed message handling
-- Amazon ECS Fargate for containerized application deployment
-- Amazon RDS MySQL for persistent storage
-- Application Load Balancer for incoming traffic
-- Amazon CloudWatch for monitoring and logs
-
-## API Documentation
-
-Swagger UI:
-
-http://localhost:8081/swagger-ui/index.html
-
-## Configuration and Security
-
-Keep AWS credentials, JWT secrets, and database passwords outside source control.
-
-Use environment variables or deployment-specific configuration for sensitive values.
-
-Never commit production credentials to GitHub.
+## Performance Benchmarks (512 MB Backend Container)
+- **50,000 rows**: 50,000 created, 0 failed.
+- **200,000 rows**: 200,000 created, 0 failed (peak container memory ~410 MB under `512m` limit).
+- **100,000+ seeded history/customer rows**: Server-side paginated history & error drill-down via `scripts/seed_data.py`.

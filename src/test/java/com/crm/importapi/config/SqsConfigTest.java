@@ -28,6 +28,14 @@ class SqsConfigTest {
                     Region.AP_SOUTHEAST_2,
                     client.serviceClientConfiguration().region()
             );
+            assertEquals(
+                    java.time.Duration.ofSeconds(30),
+                    client.serviceClientConfiguration().overrideConfiguration().apiCallTimeout().orElse(null)
+            );
+            assertEquals(
+                    java.time.Duration.ofSeconds(15),
+                    client.serviceClientConfiguration().overrideConfiguration().apiCallAttemptTimeout().orElse(null)
+            );
         } finally {
             client.close();
         }

@@ -21,6 +21,8 @@ import jakarta.persistence.EntityNotFoundException;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -45,6 +47,8 @@ import java.util.HexFormat;
 
 @Service
 public class ImportService {
+
+    private static final Logger log = LoggerFactory.getLogger(ImportService.class);
 
     private final ImportErrorCsvExportService importErrorCsvExportService;
     private final FileStorageService fileStorageService;
@@ -112,6 +116,9 @@ public class ImportService {
             }
         }
 
+        // Validate mapping ownership before counting/uploading to S3.
+        persistenceService.validateMappingForTenant(tenantId, mappingId);
+
         long totalRecords = countCsvRecords(file);
 
         StoredFile storedFile;
@@ -160,10 +167,17 @@ public class ImportService {
                         );
 
                 if (existing.isPresent()) {
-                    return getExistingResponse(
-                            existing.get(),
-                            requestHash
-                    );
+                    try {
+                        CreateImportResponse response = getExistingResponse(
+                                existing.get(),
+                                requestHash
+                        );
+                        deleteOrphanedFileQuietly(storedFile);
+                        return response;
+                    } catch (RuntimeException conflictException) {
+                        deleteStoredFileAfterFailure(storedFile, conflictException);
+                        throw conflictException;
+                    }
                 }
             }
 
@@ -314,7 +328,24 @@ public class ImportService {
             fileStorageService.delete(storedFile.storageKey());
 
         } catch (RuntimeException cleanupException) {
+            log.error(
+                    "Failed to delete stored file {} during failure cleanup",
+                    storedFile.storageKey(),
+                    cleanupException
+            );
             originalException.addSuppressed(cleanupException);
+        }
+    }
+
+    private void deleteOrphanedFileQuietly(StoredFile storedFile) {
+        try {
+            fileStorageService.delete(storedFile.storageKey());
+        } catch (RuntimeException cleanupException) {
+            log.error(
+                    "Failed to delete orphaned file {} after concurrent idempotency race",
+                    storedFile.storageKey(),
+                    cleanupException
+            );
         }
     }
 

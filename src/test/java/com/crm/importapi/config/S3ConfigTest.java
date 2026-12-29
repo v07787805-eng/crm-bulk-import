@@ -29,6 +29,14 @@ class S3ConfigTest {
                     Region.AP_SOUTHEAST_2,
                     client.serviceClientConfiguration().region()
             );
+            assertEquals(
+                    java.time.Duration.ofSeconds(120),
+                    client.serviceClientConfiguration().overrideConfiguration().apiCallTimeout().orElse(null)
+            );
+            assertEquals(
+                    java.time.Duration.ofSeconds(30),
+                    client.serviceClientConfiguration().overrideConfiguration().apiCallAttemptTimeout().orElse(null)
+            );
 
         } finally {
             client.close();

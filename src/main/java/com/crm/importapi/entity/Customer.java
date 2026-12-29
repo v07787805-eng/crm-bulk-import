@@ -14,7 +14,7 @@ import java.time.LocalDateTime;
                 )
         },
         indexes = {
-                @Index(
+                @Index( 
                         name = "idx_customer_tenant_email",
                         columnList = "tenant_id,email"
                 )

@@ -238,4 +238,27 @@ class S3FileStorageServiceTest {
         assertEquals("Unable to delete file from S3", exception.getMessage());
         assertInstanceOf(S3Exception.class, exception.getCause());
     }
+
+    @Test
+    void downloadShouldThrowPermanentStorageExceptionForNoSuchKeyAndAccessDenied() {
+        when(s3Client.getObject(any(GetObjectRequest.class)))
+                .thenThrow(NoSuchKeyException.builder().message("Missing").build());
+
+        assertThrows(PermanentStorageException.class, () -> storageService.download("missing.csv"));
+        assertThrows(PermanentStorageException.class, () -> storageService.download("  "));
+
+        when(s3Client.getObject(any(GetObjectRequest.class)))
+                .thenThrow(S3Exception.builder().message("Denied").statusCode(403).build());
+
+        assertThrows(PermanentStorageException.class, () -> storageService.download("forbidden.csv"));
+
+        when(s3Client.getObject(any(GetObjectRequest.class)))
+                .thenThrow(S3Exception.builder().message("SlowDown").statusCode(503).build());
+
+        IllegalStateException transientEx = assertThrows(
+                IllegalStateException.class,
+                () -> storageService.download("throttled.csv")
+        );
+        assertFalse(transientEx instanceof PermanentStorageException);
+    }
 }

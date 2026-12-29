@@ -88,6 +88,17 @@ class ImportBatchProcessorTest {
         when(job.getLeaseToken()).thenReturn(leaseToken);
         when(job.getLeaseUntil()).thenReturn(LocalDateTime.now().plusMinutes(5));
         when(job.getTenant()).thenReturn(tenant);
+
+        javax.sql.DataSource ds = org.mockito.Mockito.mock(javax.sql.DataSource.class);
+        java.sql.Connection con = org.mockito.Mockito.mock(java.sql.Connection.class);
+        java.sql.Savepoint sp = org.mockito.Mockito.mock(java.sql.Savepoint.class);
+        try {
+            when(ds.getConnection()).thenReturn(con);
+            when(con.setSavepoint(anyString())).thenReturn(sp);
+        } catch (java.sql.SQLException e) {
+            throw new RuntimeException(e);
+        }
+        when(jdbcTemplate.getDataSource()).thenReturn(ds);
         when(tenant.getId()).thenReturn(10L);
         when(job.getDryRun()).thenReturn(false);
         when(job.getTotalRecords()).thenReturn(10L);

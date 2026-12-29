@@ -75,6 +75,9 @@ describe('format utilities', () => {
     expect(formatDateTime(undefined)).toBe('—');
     expect(formatDateTime('invalid-date')).toBe('invalid-date');
     expect(formatDateTime('2026-12-27T10:15:30')).not.toBe('—');
+    expect(formatDateTime('2026-12-27T10:15:30')).toBe(
+      formatDateTime('2026-12-27T10:15:30Z')
+    );
 
     expect(formatRelativeDuration(null, '2026-12-27T10:00:00')).toBe('—');
     expect(formatRelativeDuration('bad', '2026-12-27T10:00:00')).toBe('—');

@@ -2,6 +2,7 @@
 package com.crm.importapi.messaging;
 
 import com.crm.importapi.service.ImportJobWorkerService;
+import com.crm.importapi.service.WorkerCapacityExhaustedException;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import software.amazon.awssdk.services.sqs.SqsClient;
@@ -210,5 +211,44 @@ class SqsMessageConsumerEdgeCasesTest {
 
         verify(workerService).processJob(123L);
         verify(sqsClient).deleteMessage(any(DeleteMessageRequest.class));
+    }
+
+    @Test
+    void shouldStopAcceptingNewMessagesAfterShutdownAndUseConfiguredVisibilityTimeout() {
+        sqsClient = mock(SqsClient.class);
+        workerService = mock(ImportJobWorkerService.class);
+        consumer = new SqsMessageConsumer(
+                sqsClient, workerService, new ObjectMapper(), QUEUE_URL, 600
+        );
+        ReflectionTestUtils.setField(consumer, "consumerEnabled", true);
+
+        mockMessages(message("{\"jobId\":1}", "r1"), message("{\"jobId\":2}", "r2"));
+        doAnswer(inv -> {
+            consumer.onShutdown();
+            return null;
+        }).when(workerService).processJob(1L);
+
+        consumer.pollMessages();
+
+        verify(sqsClient).receiveMessage(argThat((ReceiveMessageRequest req) ->
+                Integer.valueOf(600).equals(req.visibilityTimeout())));
+        verify(workerService).processJob(1L);
+        verify(workerService, never()).processJob(2L);
+
+        consumer.pollMessages();
+        verify(sqsClient, times(1)).receiveMessage(any(ReceiveMessageRequest.class));
+    }
+
+    @Test
+    void shouldLeaveSqsMessageInQueueWhenWorkerCapacityIsExhausted() {
+        setUp(true);
+        mockMessages(message("{\"jobId\":55}", "r-busy"));
+        doThrow(new WorkerCapacityExhaustedException("Worker busy"))
+                .when(workerService).processJob(55L);
+
+        consumer.pollMessages();
+
+        verify(workerService).processJob(55L);
+        verify(sqsClient, never()).deleteMessage(any(DeleteMessageRequest.class));
     }
 }

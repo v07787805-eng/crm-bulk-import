@@ -13,6 +13,10 @@ import java.util.Set;
 @Component
 public class CustomerRowValidator {
 
+    private static final int MAX_EXTERNAL_REF_LENGTH = 100;
+    private static final int MAX_FULL_NAME_LENGTH = 200;
+    private static final int MAX_EMAIL_LENGTH = 255;
+
     private static final Set<String> ISO_COUNTRIES =
             Set.of(Locale.getISOCountries());
 
@@ -25,12 +29,18 @@ public class CustomerRowValidator {
 
         validateRequired(
                 "external_ref", row.externalRef(), errors);
+        validateMaxLength(
+                "external_ref", row.externalRef(), MAX_EXTERNAL_REF_LENGTH, errors);
 
         validateRequired(
                 "full_name", row.fullName(), errors);
+        validateMaxLength(
+                "full_name", row.fullName(), MAX_FULL_NAME_LENGTH, errors);
 
         validateRequired(
                 "email", row.email(), errors);
+        validateMaxLength(
+                "email", row.email(), MAX_EMAIL_LENGTH, errors);
 
         validateEmail(row.email(), errors);
         validatePhone(row.phone(), errors);
@@ -57,6 +67,25 @@ public class CustomerRowValidator {
                     field,
                     value,
                     field + " is required"
+            ));
+        }
+    }
+
+    private void validateMaxLength(
+            String field,
+            String value,
+            int maxLength,
+            List<RowValidationError> errors
+    ) {
+        if (value == null || value.isBlank()) {
+            return;
+        }
+
+        if (value.codePointCount(0, value.length()) > maxLength) {
+            errors.add(new RowValidationError(
+                    field,
+                    value,
+                    field + " must not exceed " + maxLength + " characters"
             ));
         }
     }

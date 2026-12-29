@@ -22,6 +22,7 @@ import com.crm.importapi.repository.ImportOutboxRepository;
 import com.crm.importapi.repository.TenantRepository;
 import com.crm.importapi.storage.FileStorageService;
 import com.crm.importapi.storage.StoredFile;
+import jakarta.persistence.EntityNotFoundException;
 import org.apache.commons.csv.CSVRecord;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -90,6 +91,73 @@ class ServiceEdgeCasesTest {
         assertThrows(IllegalStateException.class, () -> service.createImportJob(
                 1L, 2L, 3L, new StoredFile("k", "f.csv", 10L, "abc"), false, null, "hash", 1L
         ));
+    }
+
+    @Test
+    void persistenceServiceShouldValidateMappingOwnershipAndDeletedState() {
+        ColumnMappingRepository mappingRepo = mock(ColumnMappingRepository.class);
+        ImportJobPersistenceService service = new ImportJobPersistenceService(
+                mock(ImportJobRepository.class),
+                mock(ImportOutboxRepository.class),
+                mock(TenantRepository.class),
+                mock(AppUserRepository.class),
+                mappingRepo,
+                mock(ImportIdempotencyRepository.class),
+                mock(ObjectMapper.class)
+        );
+
+        assertThrows(IllegalArgumentException.class, () -> service.validateMappingForTenant(null, 3L));
+        assertThrows(IllegalArgumentException.class, () -> service.validateMappingForTenant(1L, null));
+
+        when(mappingRepo.findByIdAndTenantId(99L, 1L)).thenReturn(Optional.empty());
+        assertThrows(EntityNotFoundException.class, () -> service.validateMappingForTenant(1L, 99L));
+
+        ColumnMapping deleted = new ColumnMapping();
+        deleted.setDeleted(true);
+        when(mappingRepo.findByIdAndTenantId(4L, 1L)).thenReturn(Optional.of(deleted));
+        assertThrows(EntityNotFoundException.class, () -> service.validateMappingForTenant(1L, 4L));
+
+        ColumnMapping active = new ColumnMapping();
+        active.setDeleted(false);
+        when(mappingRepo.findByIdAndTenantId(5L, 1L)).thenReturn(Optional.of(active));
+        service.validateMappingForTenant(1L, 5L);
+    }
+
+    @Test
+    void persistenceServiceShouldRejectDeletedMappingInsideCreateImportJob() {
+        ImportJobRepository jobRepo = mock(ImportJobRepository.class);
+        ImportOutboxRepository outboxRepo = mock(ImportOutboxRepository.class);
+        TenantRepository tenantRepo = mock(TenantRepository.class);
+        AppUserRepository userRepo = mock(AppUserRepository.class);
+        ColumnMappingRepository mappingRepo = mock(ColumnMappingRepository.class);
+        ImportIdempotencyRepository idempotencyRepo = mock(ImportIdempotencyRepository.class);
+        ObjectMapper objectMapper = mock(ObjectMapper.class);
+
+        Tenant tenant = new Tenant();
+        ReflectionTestUtils.setField(tenant, "id", 1L);
+        AppUser user = new AppUser();
+        ReflectionTestUtils.setField(user, "id", 2L);
+        user.setTenant(tenant);
+        ColumnMapping deletedMapping = new ColumnMapping();
+        ReflectionTestUtils.setField(deletedMapping, "id", 3L);
+        deletedMapping.setDeleted(true);
+
+        when(tenantRepo.findById(1L)).thenReturn(Optional.of(tenant));
+        when(userRepo.findById(2L)).thenReturn(Optional.of(user));
+        when(mappingRepo.findByIdAndTenantId(3L, 1L)).thenReturn(Optional.of(deletedMapping));
+
+        ImportJobPersistenceService service = new ImportJobPersistenceService(
+                jobRepo, outboxRepo, tenantRepo, userRepo, mappingRepo, idempotencyRepo, objectMapper
+        );
+
+        EntityNotFoundException ex = assertThrows(
+                EntityNotFoundException.class,
+                () -> service.createImportJob(
+                        1L, 2L, 3L, new StoredFile("k", "f.csv", 10L, "abc"), false, null, "hash", 1L
+                )
+        );
+        assertEquals("Mapping not found", ex.getMessage());
+        verify(jobRepo, never()).save(any());
     }
 
     @Test
